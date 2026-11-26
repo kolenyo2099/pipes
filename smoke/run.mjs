@@ -135,6 +135,8 @@ try {
   // The product views, against the same sheet: Library, Archive (real capture of a local page), Explore.
   const shot = async name => { if (shots) await app.screenshot({ path: path.join(shots, name + '.png') }) }
   const article = BRIDGE + '_article'
+  // The pages captured here are served from 127.0.0.1, which the Archive refuses unless local addresses are allowed.
+  await sw.evaluate(() => chrome.storage.local.set({ pipelineArchiveOptions: { fallback: true, wayback: false, fallbackWayback: false, localAddresses: true } }))
   await sw.evaluate(u => pipelineEnqueue({ kind: 'capture', capture: { url: u, title: 'Smoke article', sourceType: 'page', text: 'Page text sent at save time.' } }), article)
   const saved = await until(async () => (await archive()).find(r => r.URL === article))
   check('page save with text reaches the sheet', !!saved && ((await sheet()).Texts || []).some(r => r[0] === saved.ID && /save time/.test(r[1])), saved && saved.ID)

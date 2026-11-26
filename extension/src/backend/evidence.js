@@ -8,6 +8,7 @@ import { DEFAULT_MEDIA_CONFIG, hasPlayerHint, imageFiles, mediaLayer, playerPage
 import { MEDIA_SOURCE_EXPRESSION, VIDEO_INDICATOR_EXPRESSION } from '../engine/media/page-media.js'
 import { timestamp } from '../engine/timestamp.js'
 import { enrich, fallbackCapture } from '../engine/enrich.js'
+import { isPublicHttpUrl } from '../engine/fallback.js'
 import { sha256Hex } from '../engine/util.js'
 import { openStore } from './archiveFolder.js'
 import { getTeam } from './team.js'
@@ -15,7 +16,13 @@ import { getTeam } from './team.js'
 const CONFIG = { timeout_ms: 30000, viewport_width: 1440, viewport_height: 900, ...DEFAULT_MEDIA_CONFIG }
 const safe = (value) => String(value).replace(/[^\w.-]+/g, '_').slice(0, 80)
 // Capture options the Archive view edits. Wayback is never implicit: both uses are off until someone turns them on.
-const OPTION_DEFAULTS = { fallback: true, wayback: false, fallbackWayback: false }
+const OPTION_DEFAULTS = { fallback: true, wayback: false, fallbackWayback: false, localAddresses: false }
+// The URLs to archive come from the shared sheet and from pages. Unless the user allows it, the queue never opens an
+// address on this computer or a private network: the page would load with this browser's access and its text would
+// be uploaded to the sheet. ponytail: checks the address as written, not what its name resolves to (DNS rebinding).
+let allowLocal = false
+const reachable = (url) => allowLocal ? /^https?:\/\//i.test(url) : isPublicHttpUrl(url)
+const LOCAL = 'is on this computer or a private network. Capture it from your own tab, or allow local addresses in the Archive options'
 export const getArchiveOptions = async () => ({ ...OPTION_DEFAULTS, ...(await globalThis.chrome?.storage?.local.get('pipelineArchiveOptions'))?.pipelineArchiveOptions })
 export const setArchiveOptions = (options) => chrome.storage.local.set({ pipelineArchiveOptions: options })
 // Verdicts that mean the live page itself was not captured (blocked, error page, blank), so a substitute is worth trying.
@@ -95,7 +102,7 @@ async function saveMedia(save, files, result) {
 async function embeddedMedia(save, dom, pageUrl, result, { windowId, temporary }) {
   let saved = false
   let problem = null
-  for (const src of playerPages(dom, pageUrl).slice(0, 2)) {
+  for (const src of playerPages(dom, pageUrl).filter(reachable).slice(0, 2)) {
     let tab
     try {
       const sub = await browserCapture(src, { config: CONFIG, windowId, recordMedia: CONFIG.record_playback && expectsMediaDownload(src), log: noLog })
@@ -212,6 +219,8 @@ async function capture({ id, url, title, tabId }, state) {
   try {
     if (!/^https?:\/\//i.test(url)) throw new Error('Only http(s) URLs can be archived')
     const options = await getArchiveOptions()
+    allowLocal = !!options.localAddresses
+    if (!manual && !reachable(url)) throw new Error(`This address ${LOCAL}`)
     const project = (await getTeam())?.label
     const store = await openStore(download)
     const save = (blob, name) => store(blob, [...(project ? [safe(project)] : []), safe(id), name])
@@ -239,6 +248,8 @@ async function capture({ id, url, title, tabId }, state) {
     }
     if (tab?.detached) throw new Error(CLOSED)
     const metadata = result.metadata
+    // A public address can redirect to a private one. Nothing of it reaches the sheet.
+    if (!manual && metadata.final_url && !reachable(metadata.final_url)) throw new Error(`This page redirected to ${new URL(metadata.final_url).host}, which ${LOCAL}`)
     const verdict = verifyArchive({ status: result.status, metadata, media: result.files.map((f) => ({ filename: f.name, properties: { id: f.id }, _mimetype: f.mimetype || f.blob.type })) }, { url })
     applyVerdict(metadata, verdict)
 

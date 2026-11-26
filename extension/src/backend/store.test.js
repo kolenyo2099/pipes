@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { itemFilter } from './store.js'
-import { nextFiles, urlTime, pageTitle } from './collect.js'
+import { nextFiles, urlTime, pageTitle, gdeltFilePlan } from './collect.js'
 import { buildSheetRow } from './sheets.js'
 
 describe('item filters (desktop list_items)', () => {
@@ -24,6 +24,11 @@ describe('GDELT file cursors', () => {
     expect(urls).toHaveLength(8)
     expect(urls[0]).toContain('20260820001500.export.CSV.zip')
     expect(urls[7]).toContain('20260820020000.export.CSV.zip')
+  })
+  it('catches up GKG two files at a time, no further back than six hours', () => {
+    const nowMs = Date.parse('2026-08-21T12:00:00Z')
+    const { urls } = gdeltFilePlan({ created_at: '2026-08-01T00:00:00Z' }, 'gkg', 'english', Date.parse('2026-08-20T00:00:00Z'), 'gkg.csv.zip', nowMs)
+    expect(urls).toEqual(['https://data.gdeltproject.org/gdeltv2/20260821060000.gkg.csv.zip', 'https://data.gdeltproject.org/gdeltv2/20260821061500.gkg.csv.zip'])
   })
   it('starts at the quarter hour containing the project start', () => {
     expect(nextFiles(null, Date.parse('2026-08-20T00:07:00Z'), 'gkg.csv.zip', Date.parse('2026-08-20T00:10:00Z')))

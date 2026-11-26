@@ -1,15 +1,31 @@
+// Credentials never go into the evidence file: these headers are dropped, and secret-looking query values are masked
+// wherever a URL is written (request URL, document URL, redirect target, Referer and Location headers).
+const SECRET_HEADER = /^(authorization|proxy-authorization|cookie|set-cookie)$|api-?key|token|secret|csrf|xsrf|session|signature/i;
+const SECRET_PARAM = /(auth|code|key|password|secret|session|signature|token)/i;
+
+export function redactUrl(rawUrl) {
+  try {
+    const url = new URL(rawUrl);
+    const names = [...new Set(url.searchParams.keys())].filter((name) => SECRET_PARAM.test(name));
+    if (!names.length) return rawUrl; // untouched URLs stay byte-identical
+    names.forEach((name) => url.searchParams.set(name, '[REDACTED]'));
+    return url.href;
+  } catch {
+    return rawUrl;
+  }
+}
+
 function headers(value = {}) {
-  const sensitive = new Set(['authorization', 'cookie', 'proxy-authorization', 'set-cookie']);
   return Object.entries(value)
-    .filter(([name]) => !sensitive.has(name.toLowerCase()))
-    .map(([name, entry]) => ({ name, value: String(entry) }));
+    .filter(([name]) => !SECRET_HEADER.test(name))
+    .map(([name, entry]) => ({ name, value: /^(referer|location)$/i.test(name) ? redactUrl(String(entry)) : String(entry) }));
 }
 
 function queryString(rawUrl) {
   try {
     return [...new URL(rawUrl).searchParams.entries()].map(([name, value]) => ({
       name,
-      value: /(auth|code|key|password|secret|session|signature|token)/i.test(name) ? '[REDACTED]' : value
+      value: SECRET_PARAM.test(name) ? '[REDACTED]' : value
     }));
   } catch {
     return [];
@@ -21,7 +37,7 @@ export function recordNetworkEvent(network, method, params) {
   const id = params.requestId;
   if (!id) return network;
   if (method === 'Network.requestWillBeSent') {
-    if (!requests[id] && Object.keys(requests).length >= 2000) return network;
+    if (!requests[id] && Object.keys(requests).length >= 2000) { network.truncated = true; return network; }
     requests[id] = {
       requestId: id,
       loaderId: params.loaderId,
@@ -67,7 +83,7 @@ export function buildHar(network, page = {}) {
       time: elapsed,
       request: {
         method: request.method ?? 'GET',
-        url: request.url ?? entry.documentURL ?? '',
+        url: redactUrl(request.url ?? entry.documentURL ?? ''),
         httpVersion: 'HTTP/1.1',
         cookies: [],
         headers: headers(request.headers),
@@ -86,7 +102,7 @@ export function buildHar(network, page = {}) {
           size: response.encodedDataLength ?? entry.encodedDataLength ?? 0,
           mimeType: response.mimeType ?? ''
         },
-        redirectURL: response.headers?.location ?? response.headers?.Location ?? '',
+        redirectURL: redactUrl(response.headers?.location ?? response.headers?.Location ?? ''),
         headersSize: response.headersText ? new TextEncoder().encode(response.headersText).length : -1,
         bodySize: entry.encodedDataLength ?? -1,
         _failure: entry.failure ?? undefined
@@ -96,12 +112,13 @@ export function buildHar(network, page = {}) {
       serverIPAddress: response.remoteIPAddress,
       connection: response.connectionId ? String(response.connectionId) : undefined,
       _resourceType: entry.type,
-      _documentURL: entry.documentURL
+      _documentURL: entry.documentURL && redactUrl(entry.documentURL)
     };
   });
   return {
     log: {
       version: '1.2',
+      ...(network.truncated && { comment: 'Truncated: only the first 2000 requests were recorded' }),
       creator: { name: 'HRC Archiver Capture', version: page.extensionVersion ?? 'dev' },
       pages: [
         {

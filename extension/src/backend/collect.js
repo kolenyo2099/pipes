@@ -13,6 +13,10 @@ import { enrichItems } from './nlp.js'
 
 const GDELT = 'https://data.gdeltproject.org/gdeltv2'
 const FILES_PER_RUN = 8
+// GKG files unpack to up to 150 MB each; fetch fewer per run and never catch up more than 6 hours,
+// so a laptop waking from sleep does not pin a core for an hour.
+const GKG_FILES_PER_RUN = 2
+const GKG_MAX_CATCHUP_MS = 6 * 3_600_000
 const MIN_FRESHNESS_MINUTES = 30
 const RSS_SEARCHES_PER_RUN = 120
 const RSS_PAUSE_MS = 60 * 60_000
@@ -66,10 +70,10 @@ export function urlTime(url) {
 }
 // The next FILES_PER_RUN quarter-hour files after the cursor (or from the project start). One file past the
 // local clock is included because clocks drift; an unpublished file answers 404 and ends the run.
-export function nextFiles(cursorMs, sinceMs, suffix, nowMs = Date.now()) {
-  const first = cursorMs != null ? cursorMs + QUARTER : quarterStart(sinceMs)
+export function nextFiles(cursorMs, sinceMs, suffix, nowMs = Date.now(), limit = FILES_PER_RUN, floorMs = -Infinity) {
+  const first = Math.max(cursorMs != null ? cursorMs + QUARTER : quarterStart(sinceMs), quarterStart(floorMs))
   const urls = []
-  for (let ms = first; ms <= nowMs + QUARTER && urls.length < FILES_PER_RUN; ms += QUARTER) urls.push(`${GDELT}/${stamp(ms)}.${suffix}`)
+  for (let ms = first; ms <= nowMs + QUARTER && urls.length < limit; ms += QUARTER) urls.push(`${GDELT}/${stamp(ms)}.${suffix}`)
   return urls
 }
 
@@ -81,10 +85,12 @@ export function gdeltFilePlan(project, kind, stream, cursorMs, suffix, nowMs = D
   const sinceMs = Date.parse(project.collecting_since || project.created_at)
   const firstMs = quarterStart(sinceMs)
   const replayField = `initial_window_checked_${kind}_${stream}`
-  const replay = !project[replayField] && cursorMs === firstMs && sinceMs > firstMs
-  const urls = nextFiles(cursorMs, sinceMs, suffix, nowMs)
+  const gkg = kind === 'gkg', limit = gkg ? GKG_FILES_PER_RUN : FILES_PER_RUN
+  const floorMs = gkg ? nowMs - GKG_MAX_CATCHUP_MS : -Infinity
+  const replay = !project[replayField] && cursorMs === firstMs && sinceMs > firstMs && firstMs >= floorMs
+  const urls = nextFiles(cursorMs, sinceMs, suffix, nowMs, limit, floorMs)
   if (replay) urls.unshift(`${GDELT}/${stamp(firstMs)}.${suffix}`)
-  return { urls: urls.slice(0, FILES_PER_RUN), start: new Date(firstMs).toISOString(), replayField, firstMs }
+  return { urls: urls.slice(0, limit), start: new Date(firstMs).toISOString(), replayField, firstMs }
 }
 
 const STREAMS = {
@@ -348,7 +354,7 @@ async function telegramPage(project, rule, { channel }, hole) {
 }
 
 const SOCIAL = {
-  x: { name: 'X', pagesPerRun: 20, page: xPage,
+  x: { name: 'X', pagesPerRun: 5, page: xPage,
     searches: rule => { const query = xQuery(rule.logic); return query ? [{ key: rule.bucket_name, query }] : [] } },
   // Each Bluesky account or list is its own search with its own cursor (see blueskySearches).
   bluesky: { name: 'Bluesky', pagesPerRun: 100, page: blueskyPage,

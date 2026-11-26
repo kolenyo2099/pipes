@@ -1636,7 +1636,7 @@ function refreshDbNote() {
       why = 'No subdivisions catalogued for this country, so results come back country-wide.';
     }
     if (state.regionIntent) {
-      why += ` You asked for <strong>${state.regionIntent}</strong> — that filter will be dropped.`;
+      why += ` You asked for <strong>${escHTML(state.regionIntent)}</strong> — that filter will be dropped.`;
     }
     bits.push(why);
   }
@@ -1746,7 +1746,7 @@ async function runDbFetch() {
       added + ' added' + (dupes ? `, ${dupes} already in vault` : '');
     announce(`${added} sources added from ${db.label}`);
   } catch (e) {
-    $('dbErr').innerHTML = e.message + corsHint(dbKey, e.message);
+    $('dbErr').innerHTML = escHTML(e.message) + corsHint(dbKey, e.message);
     $('dbErr').hidden = false;
     $('dbStatus').textContent = '';
   } finally {
@@ -1908,19 +1908,19 @@ function coverageNotice() {
   const dropped = groups.filter(g => g.requestedRegion && !g.gotRegion);
   if (dropped.length) {
     const said = dropped.map(g =>
-      `${DATABASES[g.db].label} could not narrow to ${g.requestedRegion}`
+      `${DATABASES[g.db].label} could not narrow to ${escHTML(g.requestedRegion)}`
     ).join('; ');
     lines.push(`<strong>Region dropped.</strong> ${said}. Those results are country-wide, so they include far more than you asked for.`);
   }
 
   const thin = groups.filter(g => g.db !== 'custom' && g.items.length > 0 && g.items.length < 8);
   if (thin.length) {
-    lines.push(`<strong>Thin result.</strong> ${thin.map(g => `${g.label} returned ${g.items.length}`).join('; ')}. That is a fact about the database, not about the place. Try another database before concluding the sources do not exist.`);
+    lines.push(`<strong>Thin result.</strong> ${thin.map(g => `${escHTML(g.label)} returned ${g.items.length}`).join('; ')}. That is a fact about the database, not about the place. Try another database before concluding the sources do not exist.`);
   }
 
   const empty = groups.filter(g => g.items.length === 0);
   if (empty.length) {
-    lines.push(`<strong>Nothing found.</strong> ${empty.map(g => g.label).join('; ')}. The category may not be catalogued here at all.`);
+    lines.push(`<strong>Nothing found.</strong> ${empty.map(g => escHTML(g.label)).join('; ')}. The category may not be catalogued here at all.`);
   }
 
   if (!lines.length) {

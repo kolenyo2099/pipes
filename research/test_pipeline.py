@@ -74,3 +74,24 @@ with tempfile.TemporaryDirectory() as d:
     assert cache_texts([("c1", "again")], d) == 0 and (d / "c1.article.txt").read_text() == "Body"  # cached: untouched
 assert explorer_url("ana/team-news") == "https://ana.github.io/team-news/" and explorer_url("") == ""
 print("texts ok")
+
+# llm.py: an OpenAI-compatible endpoint (stub server) gets the schema and the key, and thinking/code fences are stripped
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import llm
+seen = {}
+class Stub(BaseHTTPRequestHandler):
+    def do_POST(self):
+        seen.update(path=self.path, auth=self.headers["Authorization"], body=_json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        reply = _json.dumps({"choices": [{"finish_reason": "stop", "message": {"content": '<think>hm</think>```json\n{"a": 1}\n```'}}]}).encode()
+        self.send_response(200); self.send_header("Content-Length", str(len(reply))); self.end_headers(); self.wfile.write(reply)
+    def log_message(self, *a): pass
+server = HTTPServer(("127.0.0.1", 0), Stub)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+got = llm.openai_complete(f"http://127.0.0.1:{server.server_port}/v1", "k", "m", "sys", "usr", {"type": "object"})
+server.shutdown()
+assert got == {"a": 1} and seen["path"] == "/v1/chat/completions" and seen["auth"] == "Bearer k"
+assert seen["body"]["model"] == "m" and seen["body"]["response_format"]["json_schema"]["schema"] == {"type": "object"}
+assert [m["role"] for m in seen["body"]["messages"]] == ["system", "user"] and "max_tokens" not in seen["body"]
+assert llm.model("claude-x") == "claude-x"  # no OPENAI_BASE_URL: the Claude default stands
+print("llm ok")

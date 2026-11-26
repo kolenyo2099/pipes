@@ -82,3 +82,11 @@ describe('GDELT GKG', () => {
     expect(item.countries_focus).toEqual(['mx', 'us'])
   })
 })
+
+describe('decodeEntities', () => {
+  it('decodes named and numeric entities and survives an out-of-range one', async () => {
+    const { decodeEntities } = await import('./gdelt.js')
+    expect(decodeEntities('a &amp; b &#233; &#x1F600;')).toBe('a & b é 😀')
+    expect(decodeEntities('x &#9999999999; &#x110000; y')).toBe('x � � y')
+  })
+})

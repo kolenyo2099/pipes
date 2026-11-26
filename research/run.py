@@ -2,7 +2,7 @@
 """One tick of the pipeline (what the GitHub Actions cron runs). `python3 run.py --dry-run` prints the plan.
 
 bridge pull -> extract --auto -> (if articles were collected) amounts, llm_merge, normalize, build_data,
-bridge push + mark-processed -> bridge status. Env: PIPELINE_TEAM_CODE, ANTHROPIC_API_KEY, FORCE_MERGE=1.
+bridge push + mark-processed -> bridge status. Env: PIPELINE_TEAM_CODE, ANTHROPIC_API_KEY (or OPENAI_BASE_URL + LLM_MODEL, see llm.py), FORCE_MERGE=1.
 """
 import csv, json, os, subprocess, sys
 from datetime import datetime, timezone

@@ -9,7 +9,7 @@
   let team = null, queue = { pending: [], review: [], failed: [], done: [] }, loading = true, error = ''
   let allowed = true, auto = false, running = false, stop = false, current = null, done = 0, total = 0
   let results = {}, timer, tabs = []
-  let options = { fallback: true, wayback: false, fallbackWayback: false }
+  let options = { fallback: true, wayback: false, fallbackWayback: false, localAddresses: false }
   let folder = null // { name, granted } when the user picked a folder; null = Downloads/Pipeline
   $: ready = allowed && (!folder || folder.granted)
   $: tabFor = Object.fromEntries(tabs.filter((t) => t.item).map((t) => [t.item.id, t]))
@@ -131,6 +131,7 @@
         <label><input type="checkbox" bind:checked={options.fallback} on:change={() => setArchiveOptions(options)} /> When a page is blocked, save an alternate version (AMP, print, PDF) as a marked substitute</label>
         <label><input type="checkbox" bind:checked={options.fallbackWayback} disabled={!options.fallback} on:change={() => setArchiveOptions(options)} /> …and a Wayback Machine copy if no live version works</label>
         <label><input type="checkbox" bind:checked={options.wayback} on:change={() => setArchiveOptions(options)} /> Ask the Wayback Machine to save each page (sends the URL to archive.org)</label>
+        <label><input type="checkbox" bind:checked={options.localAddresses} on:change={() => setArchiveOptions(options)} /> Allow addresses on this computer or a private network (off: such addresses in the sheet are refused)</label>
       </div>
     </details>
     {#if running}<p class="now">{total ? `Archiving ${done + 1} of ${total}: ` : 'Capturing your tab: '}{current?.title || current?.url}. Keep this page and the capture window open.</p>{/if}

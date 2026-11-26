@@ -19,10 +19,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.request import Request, urlopen
 
+import llm
 from pipeline import OUT, append, clean, get_text, site_boilerplate
 
 HAIKU = "claude-haiku-5-5"
-LMSTUDIO_URL = "http://localhost:1234/v1/chat/completions"
+LMSTUDIO_URL = "http://localhost:1234/v1"
 COLS = ["article_id", "question", "answered", "answer", "evidence", "evidence_found", "model", "asked_at"]
 
 SYSTEM = """You answer research questions about a single news article for an investigative journalism team.
@@ -49,15 +50,10 @@ def prompt(title, text, questions):
 
 
 def haiku_params(model, user):  # shared by live calls and batch requests
-    return dict(model=model, max_tokens=8000, system=SYSTEM,
-                messages=[{"role": "user", "content": user}],
-                output_config={"format": {"type": "json_schema", "schema": SCHEMA}})
+    return llm.anthropic_params(model, SYSTEM, user, SCHEMA, max_tokens=8000)
 
 
-def parse_haiku(r):
-    if r.stop_reason != "end_turn":
-        raise RuntimeError(f"stop_reason={r.stop_reason}")
-    return json.loads(next(b.text for b in r.content if b.type == "text"))
+parse_haiku = llm.anthropic_parse
 
 
 def ask_haiku(client, model, user):
@@ -65,13 +61,7 @@ def ask_haiku(client, model, user):
 
 
 def ask_lmstudio(model, user):
-    body = {"model": model, "temperature": 0,
-            "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}],
-            "response_format": {"type": "json_schema", "json_schema": {"name": "answers", "strict": True, "schema": SCHEMA}}}
-    req = Request(LMSTUDIO_URL, json.dumps(body).encode(), {"Content-Type": "application/json"})
-    with urlopen(req, timeout=600) as f:
-        msg = json.load(f)["choices"][0]["message"]["content"]
-    return json.loads(re.sub(r"(?s)^.*</think>", "", msg))  # reasoning models may prefix their thinking
+    return llm.openai_complete(LMSTUDIO_URL, "", model, SYSTEM, user, SCHEMA, temperature=0)
 
 
 def article_text(art, boiler):
@@ -126,7 +116,8 @@ def to_rows(art, qs, text, answers, model, now):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("questions", type=Path)
-    ap.add_argument("--backend", choices=["claude", "lmstudio"], default="claude")
+    ap.add_argument("--backend", choices=["claude", "lmstudio", "openai"], default="openai" if llm.OPENAI else "claude",
+                    help="openai = the OpenAI-compatible endpoint in OPENAI_BASE_URL (see llm.py)")
     ap.add_argument("--model", help=f"default {HAIKU} for claude; the loaded model's id for lmstudio")
     ap.add_argument("--limit", type=int, default=0, help="at most N articles (0 = all)")
     ap.add_argument("--workers", type=int, default=4)
@@ -135,7 +126,9 @@ def main():
     a = ap.parse_args()
     if a.backend == "lmstudio" and not a.model:
         sys.exit("--model is required for lmstudio (the model id shown in LM Studio)")
-    model = a.model or HAIKU
+    if a.backend == "openai" and not llm.OPENAI:
+        sys.exit("--backend openai needs OPENAI_BASE_URL and LLM_MODEL (see llm.py)")
+    model = a.model or (llm.model(HAIKU) if a.backend == "openai" else HAIKU)
     questions = [q.strip() for q in a.questions.read_text("utf-8").splitlines() if q.strip() and not q.startswith("#")]
 
     out = OUT / "answers" / f"{a.questions.stem}.csv"
@@ -175,6 +168,8 @@ def main():
         import anthropic
         client = anthropic.Anthropic()
         call = lambda user: ask_haiku(client, model, user)
+    elif a.backend == "openai":
+        call = lambda user: llm.complete(model, SYSTEM, user, SCHEMA)
     else:
         call = lambda user: ask_lmstudio(model, user)
         a.workers = 1  # one local model, one request at a time

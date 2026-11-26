@@ -1,7 +1,7 @@
 // Port of desktop store.rs over IndexedDB. Queries load a project's items and filter in memory.
 // ponytail: whole-project scans; fine to tens of thousands of items. Add IndexedDB cursors per filter if projects outgrow that.
-import { get, put, del, all, byIndex, putMany, delMany, projectItems, getMeta, putMeta, tx } from './db.js'
-import { storyAssigner, sourceDomain } from './grouping.js'
+import { get, put, del, all, byIndex, putMany, delMany, projectItems, projectItemIds, recentItems, getMeta, putMeta, tx } from './db.js'
+import { storyAssigner, sourceDomain, ARTICLE_TYPES, RECENT_LIMIT } from './grouping.js'
 import { removeArchiveFiles } from './archiveFiles.js'
 import { getTeam } from './team.js'
 
@@ -84,30 +84,48 @@ export class HttpError extends Error {
 // Returns a function that stores normalized items from one collection run and reports which are new.
 // New items join a story; an existing item only gains the rule that matched it again.
 export async function itemUpserter(projectId) {
-  const existing = await projectItems(projectId)
-  const known = new Map(existing.map(i => [i.item_id, i]))
+  // Only keys for the existence check and the newest articles for grouping: loading every item (with gdelt_raw)
+  // on each lane run held hundreds of MB in big projects.
+  const known = new Set(await projectItemIds(projectId))
+  const recent = await recentItems(projectId, i => ARTICLE_TYPES.includes(i.source_type), RECENT_LIMIT)
   const meta = await getMeta(projectId)
   const candidates = []
-  const assign = storyAssigner(existing, { constraints: meta.group_constraints || [], onCandidate: edge => candidates.push(edge) })
+  const assign = storyAssigner(recent, { constraints: meta.group_constraints || [], onCandidate: edge => candidates.push(edge) })
   const hasTeam = !!await getTeam()
   return async items => {
-    const changed = new Map(), fresh = []
+    const rematched = new Map(), fresh = new Map() // rematched: item_id → rules that matched a stored item again
     for (const incoming of items) {
-      const current = changed.get(incoming.item_id) || known.get(incoming.item_id)
-      if (current) {
-        if (incoming.query_bucket && !current.matched_buckets.includes(incoming.query_bucket)) {
-          changed.set(current.item_id, { ...current, matched_buckets: [...current.matched_buckets, incoming.query_bucket] })
-        }
+      const bucket = incoming.query_bucket
+      const unsaved = fresh.get(incoming.item_id)
+      if (unsaved) {
+        if (bucket && !unsaved.matched_buckets.includes(bucket)) unsaved.matched_buckets = [...unsaved.matched_buckets, bucket]
         continue
       }
-      const item = { ...incoming, matched_buckets: incoming.query_bucket ? [incoming.query_bucket] : [], status: 'inbox',
+      if (known.has(incoming.item_id)) {
+        const buckets = rematched.get(incoming.item_id) || []
+        if (bucket && !buckets.includes(bucket)) rematched.set(incoming.item_id, [...buckets, bucket])
+        continue
+      }
+      const item = { ...incoming, matched_buckets: bucket ? [bucket] : [], status: 'inbox',
         saved_by: null, saved_at: null, tags: [], notes: null, sheet_send_status: hasTeam ? 'pending' : 'not_configured',
         sheet_sent_at: null, sheet_last_error: null, created_at: now() }
       item.story_key = assign(item)
-      changed.set(item.item_id, item)
-      fresh.push(item)
+      fresh.set(item.item_id, item)
     }
-    if (changed.size) await putMany('items', [...changed.values()])
+    for (const id of fresh.keys()) known.add(id)
+    if (fresh.size) await putMany('items', [...fresh.values()])
+    // Read each re-matched item inside the write transaction:
+    // the user may have saved, tagged, dismissed or deleted it since, and that must not be undone.
+    if (rematched.size) await tx('items', 'readwrite', store => {
+      for (const [id, buckets] of rematched) {
+        const request = store.get(id)
+        request.onsuccess = () => {
+          const stored = request.result
+          const added = stored ? buckets.filter(bucket => !stored.matched_buckets.includes(bucket)) : []
+          if (added.length) store.put({ ...stored, matched_buckets: [...stored.matched_buckets, ...added] })
+        }
+      }
+    })
     if (candidates.length) {
       const edges = candidates.splice(0).map(edge => ({ ...edge, edge_id: uuid(), created_at: now(), edition_id: null, human_decision: null }))
       await tx('meta', 'readwrite', store => {
@@ -122,8 +140,7 @@ export async function itemUpserter(projectId) {
         }
       })
     }
-    for (const item of changed.values()) known.set(item.item_id, item)
-    return fresh
+    return [...fresh.values()]
   }
 }
 

@@ -13,7 +13,7 @@
  * GITHUB_REPO / GITHUB_TOKEN (menu Connect GitHub), LAST_DISPATCH.
  */
 
-const BRIDGE_VERSION = 8;
+const BRIDGE_VERSION = 9;
 const SCHEMA_VERSION = 4;
 const HRC_SHEET_NAME = "Archive";
 const HRC_HEADERS = [
@@ -731,7 +731,7 @@ function applyUpdates(updates) {
     }
     count++;
   }
-  if (count > 0) range.setValues(rows);
+  if (count > 0) range.setValues(rows.map((row) => row.map(safe)));
   return count;
 }
 
@@ -745,7 +745,7 @@ function lockItems(body) {
   let count = 0;
   for (let i = 1; i < rows.length; i++) {
     if (ids.indexOf(String(rows[i][0])) !== -1 && !rows[i][12]) {
-      sheet.getRange(i + 1, 13).setValue(lockedBy);
+      sheet.getRange(i + 1, 13).setValue(safe(lockedBy));
       count++;
     }
   }
@@ -824,7 +824,7 @@ function upsertSearch(body) {
     "Updated At": new Date().toISOString()
   };
   SEARCH_HEADERS.forEach((header, i) => { if (set[header] !== undefined) row[i] = safe(set[header]); });
-  sheet.getRange(created ? sheet.getLastRow() + 1 : at + 1, 1, 1, row.length).setValues([row]);
+  sheet.getRange(created ? sheet.getLastRow() + 1 : at + 1, 1, 1, row.length).setValues([row.map(safe)]);
   SpreadsheetApp.flush();
   return jsonResponse({ ok: true, id, created });
 }
@@ -925,9 +925,10 @@ function rowToObject(row, c) {
   return item;
 }
 
-// Formula-injection guard: = + @ and "-" followed by a non-digit get a leading apostrophe.
+// Formula-injection guard: a leading = + @ or - gets an apostrophe; only a plain negative number ("-5", "-1.5") is left as is.
+// getValues() returns cells without that apostrophe, so anything read from the sheet must pass through here again before it is written back.
 function safe(value) {
-  return typeof value === "string" && /^([=+@]|-[^\d])/.test(value) ? "'" + value : value;
+  return typeof value === "string" && /^[=+@-]/.test(value) && !/^-\d+(\.\d+)?$/.test(value) ? "'" + value : value;
 }
 
 function jsonCellValue(value) {

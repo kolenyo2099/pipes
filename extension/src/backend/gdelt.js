@@ -20,8 +20,9 @@ const safeStr = s => { const v = String(s ?? '').trim(); return !v || v === 'nan
 const safeFloat = s => { const v = Number.parseFloat(s); return Number.isFinite(v) ? v : null }
 const safeInt = s => { const v = Number.parseInt(s, 10); return Number.isFinite(v) ? v : null }
 const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }
+const codePoint = n => n <= 0x10ffff ? String.fromCodePoint(n) : '\ufffd' // &#9999999999; must not throw and lose the whole feed
 export const decodeEntities = s => String(s).replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (m, e) => e[0] !== '#' ? entities[e.toLowerCase()] ?? m
-  : String.fromCodePoint(e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : Number(e.slice(1))))
+  : codePoint(e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : Number(e.slice(1))))
 
 export function gdeltDate(dateadded, sqldate = '') {
   if (/^\d{14}$/.test(dateadded || '')) {
@@ -123,13 +124,23 @@ export function codeSets(isoCodes) {
   return { actor, geo }
 }
 
+// Walks lines without building an array of every line: a GKG file is up to 150 MB of text.
+function* lines(text) {
+  for (let at = 0; at < text.length;) {
+    let end = text.indexOf('\n', at)
+    if (end < 0) end = text.length
+    yield text.slice(at, end)
+    at = end + 1
+  }
+}
+
 // Parses an Events CSV and returns normalized items for rows inside [start, end).
 export function eventItems(text, project, start, end, stream) {
   const rules = project.watchlists.filter(r => r.lane === 'events' && r.enabled)
   if (!rules.length) return []
   const { actor, geo } = codeSets(project.countries_focus)
   const items = [], seen = new Set()
-  for (const line of text.split('\n')) {
+  for (const line of lines(text)) {
     const cols = line.split('\t')
     if (cols.length < EVENT_COLUMNS.length) continue
     const row = Object.fromEntries(EVENT_COLUMNS.map((name, i) => [name, cols[i].trim()]))
@@ -242,7 +253,7 @@ export function gkgItems(text, project, start, end, stream) {
   const focus = project.countries_focus.map(c => ISO_TO_FIPS.get(String(c).toUpperCase())?.toUpperCase()).filter(Boolean)
   if (!rules.length || !focus.length) return []
   const items = [], seen = new Set()
-  for (const line of text.split('\n')) {
+  for (const line of lines(text)) {
     const row = line.split('\t')
     const url = (row[G.URL] || '').trim()
     if (row.length < 10 || !url) continue

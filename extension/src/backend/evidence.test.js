@@ -2,7 +2,7 @@
 
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
-import { buildManifest } from './evidence.js'
+import { archiveUrl, buildManifest } from './evidence.js'
 import { timestampRequest, granted } from '../engine/timestamp.js'
 import { sha256Hex } from '../engine/util.js'
 
@@ -54,5 +54,15 @@ describe('page text', () => {
   it('caps at 90,000 characters', () => {
     page(`<main>${'word '.repeat(40000)}</main>`)
     expect(load()().length).toBe(90000)
+  })
+})
+
+describe('addresses from the sheet', () => {
+  it('refuses this computer and private networks unless the user allows them', async () => {
+    for (const url of ['http://localhost:8080/admin', 'http://127.0.0.1/', 'http://192.168.1.1/', 'http://169.254.169.254/latest/meta-data']) {
+      const result = await archiveUrl({ id: 'x', url, title: '' })
+      expect(result.status).toBe('failed')
+      expect(result.error).toMatch(/private network/)
+    }
   })
 })

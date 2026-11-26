@@ -1,5 +1,8 @@
-let worker, nextId = 0
+let worker, nextId = 0, idleTimer
 const pending = new Map()
+// Loaded models hold hundreds of MB in the worker; drop it after 5 idle minutes and reload on the next request.
+const IDLE_MS = 5 * 60_000
+const idle = () => { if (!pending.size) idleTimer = setTimeout(() => { worker?.terminate(); worker = null }, IDLE_MS) }
 
 function failAll(error) {
   for (const task of pending.values()) { clearTimeout(task.timer); task.reject(error) }
@@ -9,6 +12,7 @@ function failAll(error) {
 }
 
 export function requestNlp(message, onProgress = () => {}) {
+  clearTimeout(idleTimer)
   if (!worker) {
     worker = new Worker(new URL('../workers/nlpWorker.js', import.meta.url), { type: 'module' })
     worker.onmessage = ({ data }) => {
@@ -18,6 +22,7 @@ export function requestNlp(message, onProgress = () => {}) {
       clearTimeout(task.timer)
       pending.delete(data.id)
       data.error ? task.reject(new Error(data.error)) : task.resolve(data.result)
+      idle()
     }
     worker.onerror = event => failAll(new Error(event.message || 'NLP worker failed'))
   }

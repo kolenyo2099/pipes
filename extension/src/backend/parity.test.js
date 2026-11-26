@@ -15,6 +15,9 @@ vi.mock('./db.js', () => {
     ? row.project_id === value[0] && row.status === value[1] : row[index] === value)
   return {
     get, put, all, byIndex, projectItems: id => byIndex('items', 'project_id', id),
+    projectItemIds: async id => (await byIndex('items', 'project_id', id)).map(row => row.item_id),
+    recentItems: async (id, keep, limit) => (await byIndex('items', 'project_id', id)).filter(keep)
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, limit),
     putMany: async (name, rows) => {
       if (name === 'items' && mocks.failItemWrites) throw new Error('Storage quota exceeded')
       for (const row of rows) await put(name, row)
@@ -86,6 +89,16 @@ describe('Media Cloud collection parity', () => {
     mocks.failItemWrites = true
     await expect(collectMediaCloud(p, {}, new AbortController().signal)).rejects.toThrow('Storage quota exceeded')
     expect((await get('projects', 'p')).last_mediacloud_collected_at).toBe(p.last_mediacloud_collected_at)
+  })
+})
+
+describe('a collection run and the user editing at the same time', () => {
+  it('adds the new rule to a re-matched item without undoing edits made after the run began', async () => {
+    await (await itemUpserter('p'))([{ ...item('a', 'Flood kills 12 people in northern Italy'), query_bucket: 'A' }])
+    const upsert = await itemUpserter('p') // the run takes its snapshot here
+    await put('items', { ...(await get('items', 'a')), status: 'saved', tags: ['keep'], notes: 'mine' })
+    await upsert([{ ...item('a', 'Flood kills 12 people in northern Italy'), query_bucket: 'B' }])
+    expect(await get('items', 'a')).toMatchObject({ status: 'saved', tags: ['keep'], notes: 'mine', matched_buckets: ['A', 'B'] })
   })
 })
 

@@ -176,7 +176,7 @@
 
   onMount(() => {
     load()
-    interval = setInterval(load, 30_000)
+    interval = setInterval(() => document.visibilityState !== 'hidden' && load(), 30_000)
   })
   onDestroy(() => clearInterval(interval))
 

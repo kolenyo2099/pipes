@@ -36,6 +36,11 @@ jobs:
         env:
           PIPELINE_TEAM_CODE: ${{ secrets.PIPELINE_TEAM_CODE }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Optional: any OpenAI-compatible endpoint instead of Anthropic (research/llm.py).
+          OPENAI_BASE_URL: ${{ vars.OPENAI_BASE_URL }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          LLM_MODEL: ${{ vars.LLM_MODEL }}
+          LLM_REVIEW_MODEL: ${{ vars.LLM_REVIEW_MODEL }}
           FORCE_MERGE: ${{ inputs.force_merge && '1' || '' }}
 
       # always(): a submitted batch id (out/haiku/batch.json) must survive a failed tick.

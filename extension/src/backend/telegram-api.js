@@ -163,18 +163,35 @@ export async function telegramApiPage(project, rule, { channel }, hole) {
   if (!account?.session) return { error: 'connect a Telegram account in the Telegram rule editor', stop: true }
   let client
   try {
-    client = await clientFor(account)
-    await client.connect()
+    client = await pageClient(account)
     const messages = await client.channelHistory(channel, Number(hole.next) || 0, 100)
     const items = telegramApiItems(messages, project, rule, channel)
     const oldest = items.length ? Math.min(...items.map(item => Number(item.gdelt_primary_id.split('/')[1]))) : 0
     return { items, next: oldest || null, done: !oldest }
   } catch (error) {
+    dropPageClient()
     const message = errorMessage(error)
     return { error: message, stop: /AUTH|SESSION_REVOKED|USER_DEACTIVATED|UNAUTHORIZED/.test(message) }
   } finally {
-    await close(client)
+    clearTimeout(shared.timer)
+    shared.timer = setTimeout(dropPageClient, 30_000)
   }
+}
+
+// One connection serves every page of a run (up to 60) instead of a fresh MTProto handshake per page.
+const shared = { session: null, client: null, timer: null }
+async function pageClient(account) {
+  if (shared.client && shared.session === account.session) return shared.client
+  dropPageClient()
+  const client = await clientFor(account)
+  await client.connect()
+  return Object.assign(shared, { session: account.session, client }).client
+}
+function dropPageClient() {
+  clearTimeout(shared.timer)
+  const { client } = shared
+  Object.assign(shared, { session: null, client: null, timer: null })
+  close(client)
 }
 
 export async function telegramApiRequest(operation, payload = {}) {

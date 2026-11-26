@@ -14,12 +14,13 @@ relations (who did what to whom, amounts, places, with a supporting quote) to ou
     uv run extract.py --auto                  # CI: submit new articles, or report pending, or collect the ended batch (one step per run)
 """
 import argparse, csv, json, re, sys
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from io import StringIO
 from pathlib import Path
 from urllib.request import urlopen
 
+import llm
 from pipeline import (ARTICLE_COLS, CANARY_CSV, LABELS, MAX_CHARS, MENTION_COLS, PAYWALL, PAYWALL_MAX_CHARS,
                       append, clean, get_text, keep, label, norm, read_ids, site_boilerplate)
 
@@ -42,7 +43,8 @@ Actor, target and place must be named as in the article, matching an entity you 
 Skip vague or purely descriptive statements; only what is journalistically relevant."""
 
 
-def params(model, title, text, labels):
+def request(title, text, labels):
+    """(user message, reply schema) for one article."""
     strs = lambda *keys: {"type": "object", "additionalProperties": False, "required": list(keys),
                           "properties": {k: {"type": "string"} for k in keys}}
     schema = {"type": "object", "additionalProperties": False, "required": ["entities", "relations"],
@@ -51,8 +53,11 @@ def params(model, title, text, labels):
                   "properties": {"text": {"type": "string"}, "label": {"type": "string", "enum": labels}}}},
                              "relations": {"type": "array", "items": strs(*RELATION_KEYS)}}}
     user = f"Types: {', '.join(labels)}\n\n<article>\n<title>{title}</title>\n{text}\n</article>"
-    return dict(model=model, max_tokens=16000, system=SYSTEM, messages=[{"role": "user", "content": user}],
-                output_config={"effort": "low", "format": {"type": "json_schema", "schema": schema}})
+    return user, schema
+
+
+def params(model, title, text, labels):
+    return llm.anthropic_params(model, SYSTEM, *request(title, text, labels), effort="low")
 
 
 def load(source):
@@ -99,52 +104,56 @@ def collect(client, auto=False):
         try:
             if res.result.type != "succeeded" or res.result.message.stop_reason != "end_turn":
                 raise RuntimeError(res.result.type)
-            r, src, text, removed = by_id[res.custom_id]
-            got = json.loads(next(x.text for x in res.result.message.content if x.type == "text"))
-            ents = got["entities"]
+            dropped += store(*by_id[res.custom_id], llm.anthropic_parse(res.result.message), labels, s["created"])
         except Exception as e:  # an article with no row in articles.csv is picked up by the next --batch
             bad += 1
             print(f"FAILED {res.custom_id}: {e}", file=sys.stderr)
             continue
-        mentions, seen = [], set()
-        for e in ents:
-            e = {"text": e["text"].strip(), "label": e["label"]}
-            m = re.search(re.escape(e["text"]), text, re.I) if e["text"] else None
-            if not m:  # not in the article: invented or paraphrased
-                dropped += 1
-                continue
-            if not keep(e):
-                continue
-            e["label"] = label(e, labels)
-            key = (norm(e["text"]), e["label"])
-            if key in seen:
-                continue
-            seen.add(key)
-            mentions.append({"article_id": r["l"], "label": e["label"], "text": e["text"], "norm": key[0],
-                             "score": "",  # Haiku gives no confidence
-                             "context": text[max(0, m.start() - 120):m.end() + 120]})
-        squash = lambda t: " ".join(t.casefold().split())
-        rels = [{"article_id": r["l"], **{k: v.strip() for k, v in x.items()},
-                 "actor_norm": norm(x["actor"]), "target_norm": norm(x["target"]),
-                 # flags quotes the model paraphrased or invented
-                 "quote_found": bool(x["quote"].strip()) and squash(x["quote"]) in squash(text)}
-                for x in got["relations"]]
-        append(OUT / "mentions.csv", MENTION_COLS, mentions)
-        append(OUT / "relations.csv", RELATION_COLS, rels)
-        append(OUT / "articles.csv", ARTICLE_COLS, [{
-            "id": r["l"], "project_id": r["project_id"], "saved_at": r["saved_at"], "saved_by": r["saved_by"],
-            "source_type": r["source_type"], "datetime_utc": r["datetime_utc"], "language": r["doc_language"],
-            "title": r["title_or_summary"], "url": r["url"], "tags": r["tags"], "text_source": src,
-            "text_chars": len(text), "boilerplate_lines": removed, "n_entities": len(mentions),
-            "processed_at": s["created"]}])
         ok += 1
     STATE.rename(STATE.with_suffix(".done"))
     print(f"collected {ok} articles into {OUT}; {bad} failed, {dropped} entities dropped as not in the text")
     return ok
 
 
-def submit(client, a):
-    """Submit the ids not yet in articles.csv as one batch. Returns the number submitted."""
+def store(r, src, text, removed, got, labels, created):
+    """Write one article's entities and relations. Returns how many entities were dropped as not in the text."""
+    ents, relations = got["entities"], got["relations"]  # a malformed reply fails here, before anything is written
+    mentions, seen, dropped = [], set(), 0
+    for e in ents:
+        e = {"text": e["text"].strip(), "label": e["label"]}
+        m = re.search(re.escape(e["text"]), text, re.I) if e["text"] else None
+        if not m:  # not in the article: invented or paraphrased
+            dropped += 1
+            continue
+        if not keep(e):
+            continue
+        e["label"] = label(e, labels)
+        key = (norm(e["text"]), e["label"])
+        if key in seen:
+            continue
+        seen.add(key)
+        mentions.append({"article_id": r["l"], "label": e["label"], "text": e["text"], "norm": key[0],
+                         "score": "",  # Haiku gives no confidence
+                         "context": text[max(0, m.start() - 120):m.end() + 120]})
+    squash = lambda t: " ".join(t.casefold().split())
+    rels = [{"article_id": r["l"], **{k: v.strip() for k, v in x.items()},
+             "actor_norm": norm(x["actor"]), "target_norm": norm(x["target"]),
+             # flags quotes the model paraphrased or invented
+             "quote_found": bool(x["quote"].strip()) and squash(x["quote"]) in squash(text)}
+            for x in relations]
+    append(OUT / "mentions.csv", MENTION_COLS, mentions)
+    append(OUT / "relations.csv", RELATION_COLS, rels)
+    append(OUT / "articles.csv", ARTICLE_COLS, [{
+        "id": r["l"], "project_id": r["project_id"], "saved_at": r["saved_at"], "saved_by": r["saved_by"],
+        "source_type": r["source_type"], "datetime_utc": r["datetime_utc"], "language": r["doc_language"],
+        "title": r["title_or_summary"], "url": r["url"], "tags": r["tags"], "text_source": src,
+        "text_chars": len(text), "boilerplate_lines": removed, "n_entities": len(mentions),
+        "processed_at": created}])
+    return dropped
+
+
+def todo_articles(a):
+    """(labels, [(row, src, text, removed)]) for the ids not yet in articles.csv."""
     labels = [x.strip() for x in a.labels.split(",") if x.strip()] if a.labels else LABELS
     OUT.mkdir(parents=True, exist_ok=True)
     done = read_ids(OUT / "articles.csv")
@@ -154,6 +163,31 @@ def submit(client, a):
         new = new[:a.limit]
     todo = prepare(rows, set(new))
     print(f"{len(done)} already processed, {len(todo)} to submit. Looking for: {', '.join(labels)}")
+    return labels, todo
+
+
+def live(a):
+    """OpenAI-compatible endpoints have no Batch API here: extract the new articles now. Returns the number done."""
+    if STATE.exists():  # a Claude batch from before the switch: its articles are not in articles.csv, so they are redone here
+        STATE.rename(STATE.with_suffix(".abandoned"))
+    labels, todo = todo_articles(a)
+    created, ok, dropped = datetime.now(timezone.utc).isoformat(timespec="seconds"), 0, 0
+    with ThreadPoolExecutor(4) as ex:
+        futs = {ex.submit(llm.complete, a.model, SYSTEM, *request(r["title_or_summary"], text, labels)): (r, src, text, removed)
+                for r, src, text, removed in todo}
+        for f in as_completed(futs):
+            try:
+                dropped += store(*futs[f], f.result(), labels, created)
+                ok += 1
+            except Exception as e:  # no row in articles.csv: the next run retries it
+                print(f"FAILED {futs[f][0]['l']}: {e}", file=sys.stderr)
+    print(f"collected {ok} articles into {OUT}; {len(todo) - ok} failed, {dropped} entities dropped as not in the text")
+    return ok
+
+
+def submit(client, a):
+    """Submit the ids not yet in articles.csv as one batch. Returns the number submitted."""
+    labels, todo = todo_articles(a)
     if not todo:
         return 0
     b = client.messages.batches.create(requests=[
@@ -166,7 +200,10 @@ def submit(client, a):
 
 def auto(client, a):
     """One CI step: collect an ended batch, leave a running one, or submit the new ids."""
-    if STATE.exists():
+    if llm.OPENAI:
+        n = live(a)
+        action = "collected" if n else "nothing"
+    elif STATE.exists():
         n = collect(client, auto=True)
         action, n = ("pending", 0) if n is None else ("collected", n)
         if action == "pending":
@@ -190,10 +227,11 @@ def main():
     ap.add_argument("--limit", type=int, default=0, help="at most N new articles (0 = all)")
     ap.add_argument("--source", default=CANARY_CSV, help="Canary CSV url or path")
     ap.add_argument("--labels", help="comma-separated entity types (default: pipeline.py's LABELS)")
-    ap.add_argument("--model", default=HAIKU)
+    ap.add_argument("--model", default=llm.model(HAIKU))
     a = ap.parse_args()
-    import anthropic
-    client = anthropic.Anthropic()
+    if llm.OPENAI:  # no batches: every mode extracts right away
+        return auto(None, a) if a.auto else live(a)
+    client = llm.anthropic_client()
     if a.auto:
         return auto(client, a)
     if a.collect:

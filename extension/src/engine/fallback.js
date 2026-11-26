@@ -154,6 +154,7 @@ export async function fallbackCapture(url, { reason = '', fetchImpl = globalThis
       attempts.push(attempt)
       try {
         const r = await get(fetchImpl, candidate.url, { userAgent, timeoutMs })
+        if (!isPublicHttpUrl(r.url)) throw new Error('redirected to a local or private address')
         const verdict = scoreResponse({ originalUrl: candidate.compareTo || url, finalUrl: r.url, status: r.status, type: r.type, bytes: r.bytes })
         Object.assign(attempt, { status_code: r.status, score: verdict.score, accepted: verdict.accepted, reasons: verdict.reasons })
         return { r, verdict }

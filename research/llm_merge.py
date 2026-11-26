@@ -16,11 +16,10 @@ import argparse, csv, json, sys
 from concurrent.futures import ThreadPoolExecutor
 from collections import defaultdict
 
-import anthropic
-
+import llm
 from normalize import HAIKU, SKIP_TYPES, build, canonical, fold, load
 
-HAIKU_MODEL, SONNET_MODEL = "claude-haiku-5-5", "claude-sonnet-5-5"
+HAIKU_MODEL, SONNET_MODEL = llm.model("claude-haiku-5-5"), llm.model("claude-sonnet-5-5", "LLM_REVIEW_MODEL")
 TOP = 400  # entities per type shown to the model; the long tail is left to the rules
 
 RULES = """Two names are the SAME entity only if they are the same real-world person, organization, place or thing,
@@ -38,11 +37,7 @@ REVIEW = {"type": "object", "additionalProperties": False, "required": ["verdict
 
 
 def ask(client, model, system, user, schema, effort):
-    r = client.messages.create(model=model, max_tokens=16000, system=system, messages=[{"role": "user", "content": user}],
-                               output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}})
-    if r.stop_reason != "end_turn":
-        raise RuntimeError(f"stop_reason={r.stop_reason}")
-    return json.loads(next(b.text for b in r.content if b.type == "text"))
+    return llm.complete(model, system, user, schema, effort=effort)
 
 
 def listing(ents, ctx):
@@ -89,7 +84,7 @@ def main():
         if c["type"] not in SKIP_TYPES | {"country"}:
             by_type[c["type"]].append(c)
     jobs = {t: sorted(cs, key=lambda c: -len(c["arts"]))[:TOP] for t, cs in by_type.items() if len(cs) >= 2}
-    client = anthropic.Anthropic()
+    client = None
     merges, review = [], []
     with ThreadPoolExecutor(6) as ex:
         for res in ex.map(lambda kv: run_type(client, kv[0], kv[1], keyctx), jobs.items()):

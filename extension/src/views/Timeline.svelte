@@ -104,7 +104,7 @@
 
   onMount(() => {
     loadItems()
-    refreshInterval = setInterval(loadItems, 60_000)
+    refreshInterval = setInterval(() => document.visibilityState !== 'hidden' && loadItems(), 60_000)
   })
   onDestroy(() => clearInterval(refreshInterval))
 

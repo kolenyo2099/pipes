@@ -15,10 +15,13 @@ class Range {
   constructor(sheet, row, column, rowCount = 1, columnCount = 1) {
     Object.assign(this, { sheet, row, column, rowCount, columnCount });
   }
+  // Like Sheets: the leading apostrophe that marks a cell as text is not part of the value read back.
   getValues() {
     return Array.from({ length: this.rowCount }, (_, r) =>
-      Array.from({ length: this.columnCount }, (_, c) =>
-        this.sheet.rows[this.row - 1 + r]?.[this.column - 1 + c] ?? ''));
+      Array.from({ length: this.columnCount }, (_, c) => {
+        const value = this.sheet.rows[this.row - 1 + r]?.[this.column - 1 + c] ?? '';
+        return typeof value === 'string' && value[0] === "'" ? value.slice(1) : value;
+      }));
   }
   setValues(values) {
     values.forEach((valuesRow, r) => {

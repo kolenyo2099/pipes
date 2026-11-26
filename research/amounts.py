@@ -14,12 +14,11 @@ import argparse, csv, json, sys
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-import anthropic
-
+import llm
 from normalize import HAIKU, load
 from pipeline import append, clean, get_text, norm, site_boilerplate
 
-MODEL = "claude-haiku-5-5"
+MODEL = llm.model("claude-haiku-5-5")
 COLS = ["article_id", "actor", "action", "target", "amount", "place", "quote", "actor_norm", "target_norm", "quote_found"]
 SYSTEM = """You read one news article and explain amounts of money it mentions, for an investigative journalism team.
 For each numbered amount say who pays or spends it (payer), who receives it or is its subject (recipient), and what it is for (purpose,
@@ -54,19 +53,14 @@ def main():
             todo[m["article_id"]].setdefault(m["text"], m["context"].strip())
     jobs = list(todo.items())[:a.limit or None]
     print(f"{len(jobs)} articles, {sum(len(v) for _, v in jobs)} uncovered amounts")
-    client = anthropic.Anthropic()
 
     def run(aid, amounts):
         art = arts[aid]
         text, _ = clean(get_text(aid, art["url"], art["title"])[1], art["url"], boiler)
         items = list(amounts.items())
         listing = "\n".join(f"{i}. {t}  (near: {c[:160]!r})" for i, (t, c) in enumerate(items, 1))
-        r = client.messages.create(model=MODEL, max_tokens=4000, system=SYSTEM,
-                                   messages=[{"role": "user", "content": f"<article>\n<title>{art['title']}</title>\n{text}\n</article>\n\nAmounts:\n{listing}"}],
-                                   output_config={"effort": "low", "format": {"type": "json_schema", "schema": SCHEMA}})
-        if r.stop_reason != "end_turn":
-            raise RuntimeError(f"stop_reason={r.stop_reason}")
-        got = json.loads(next(b.text for b in r.content if b.type == "text"))["amounts"]
+        got = llm.complete(MODEL, SYSTEM, f"<article>\n<title>{art['title']}</title>\n{text}\n</article>\n\nAmounts:\n{listing}",
+                           SCHEMA, max_tokens=4000, effort="low")["amounts"]
         rows = []
         for x in got:
             if not 1 <= x["id"] <= len(items) or not (x["payer"].strip() or x["recipient"].strip()):

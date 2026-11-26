@@ -2,11 +2,11 @@
 // Articles share a story when their normalized headlines match exactly, or when a fuzzy
 // headline score reaches AUTO_GROUP_THRESHOLD. Otherwise the canonical URL decides.
 import { detectLanguage } from './nlpShared.js'
-const ARTICLE_TYPES = ['doc', 'gkg', 'rss', 'mediacloud']
+export const ARTICLE_TYPES = ['doc', 'gkg', 'rss', 'mediacloud']
 const STOP_WORDS = new Set(['a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from', 'in', 'is', 'it', 'of', 'on', 'or', 'the', 'to', 'with', 'will', 'after', 'over', 'new'])
 const BOILERPLATE = new Set(['home', 'homepage', 'latest news', 'breaking news', 'national news', 'world news', 'news', 'untitled', 'page not found', 'access denied', 'privacy choices', 'your privacy choices', 'jouw privacykeuzes'])
 export const AUTO_GROUP_THRESHOLD = 0.92
-const RECENT_LIMIT = 250
+export const RECENT_LIMIT = 250
 
 export function normalizeTitle(title) {
   const trimmed = String(title || '').trim()

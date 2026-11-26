@@ -35,7 +35,7 @@ test('without TOKEN every request is refused and points at Team setup', () => {
   }
   assert.match(b.postText({ headers: ['url'], values: ['https://x.test/c'] }), /^Unauthorized.*Team setup/);
   assert.equal(b.spreadsheet.getSheets()[0].rows.length, 0);
-  assert.equal(load().get({}).bridge_version, 8);
+  assert.equal(load().get({}).bridge_version, 9);
   assert.equal(load().get({ action: 'health' }).auth, 'token');
 });
 
@@ -211,11 +211,22 @@ test('formula guard applies to every write path', () => {
   assert.equal(b.cell(1, 'Title'), "'=SUM(1)");
   assert.equal(b.cell(1, 'Notes'), "'+cmd");
   assert.equal(b.cell(1, 'Source'), "'@x");
-  assert.equal(b.cell(2, 'Title'), '-5 degrees');
+  assert.equal(b.cell(2, 'Title'), "'-5 degrees");
   assert.equal(b.cell(2, 'Notes'), "'- dash");
+  b.post(item('F-3', 'https://x.test/h', { title: '-1+IMPORTDATA("x")', notes: '-5' }));
+  assert.equal(b.cell(3, 'Title'), "'-1+IMPORTDATA(\"x\")");
+  assert.equal(b.cell(3, 'Notes'), '-5'); // a plain negative number is not a formula
   b.post({ action: 'updateMany', updates: [{ id: 'F-1', fields: { Notes: '=1+1' }, result_path: '@p' }] });
   assert.equal(b.cell(1, 'Notes'), "'=1+1");
   assert.equal(b.cell(1, 'Result Path'), "'@p");
+  // An update rewrites the whole range from values read without their apostrophes: every cell must be guarded again.
+  assert.equal(b.cell(1, 'Title'), "'=SUM(1)");
+  assert.equal(b.cell(2, 'Notes'), "'- dash");
+  b.post({ action: 'lock', ids: ['F-2'], locked_by: '=evil()' });
+  assert.equal(b.cell(2, 'Locked By'), "'=evil()");
+  b.post({ action: 'upsertSearch', search: { id: 'S-9', name: '=x', owner: '+y' } });
+  b.post({ action: 'upsertSearch', search: { id: 'S-9', lane: 'rss' } });
+  assert.deepEqual(b.spreadsheet.getSheetByName('Searches').rows[1].slice(3, 7).filter((v) => typeof v === 'string' && /^[=+]/.test(v)), []);
   const plain = b.spreadsheet.getSheets()[0];
   b.post({ action: 'setHeaders', sheetName: plain.getName(), headers: ['a', 'b'] });
   b.post({ action: 'data', sheetName: plain.getName(), rowData: { a: '=1', b: '+2' } });
@@ -289,7 +300,7 @@ test('list and health shapes include extended fields', () => {
   assert.equal(viaPost.total, 1);
   for (const health of [b.get({ token: 't', action: 'health' }), b.post({ token: 't', action: 'health' })]) {
     assert.equal(health.schema_version, 4);
-    assert.equal(health.bridge_version, 8);
+    assert.equal(health.bridge_version, 9);
     assert.equal(health.item_count, 1);
     assert.equal(health.sheet_name, 'Archive');
     assert.equal(health.spreadsheet_name, 'Team sheet');
