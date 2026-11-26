@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { compileQueries, rssItems, rssUrl, rssWindows, simpleFilterPasses } from './rss.js'
+import { compileQueries, mentions, rssItems, rssUrl, rssWindows, simpleFilterPasses } from './rss.js'
 
 const feed = items => `<?xml version="1.0"?><rss version="2.0"><channel>${items.map(i => `<item><title>${i.title}</title><link>${i.link}</link><guid>${i.link}</guid><pubDate>${i.date || 'Sun, 27 Sep 2026 10:00:00 GMT'}</pubDate><description>${i.description || ''}</description><source url="https://www.reuters.com">Reuters</source></item>`).join('')}</channel></rss>`
 const project = { project_id: 'p', countries_focus: ['MX'] }
@@ -46,6 +46,24 @@ describe('Google News RSS', () => {
     const simple = { bucket_name: 'Border', lane: 'rss', enabled: true, logic: { query_terms: ['Niger'], require_any: ['border'] } }
     const xml = feed([{ title: 'Niger reopens border', link: 'https://news.example/a' }, { title: 'Niger football', link: 'https://news.example/b' }])
     expect(rssItems(xml, project, simple, { label: 'US:en', query: 'Niger' }, ...window).map(i => i.url)).toEqual(['https://news.example/a'])
+  })
+  it('drops loose Google News matches that never mention a search term', () => {
+    const simple = { bucket_name: 'Asylum', lane: 'rss', enabled: true, logic: { query_terms: ['asylum', 'sequía'] } }
+    const xml = feed([
+      { title: 'Asylum-seekers wait at border', link: 'https://news.example/a' },
+      { title: 'Sequias históricas en Sonora', link: 'https://news.example/b' },
+      { title: 'Kamelot en Barcelona: horarios de los conciertos', link: 'https://news.example/c' },
+    ])
+    expect(rssItems(xml, project, simple, { label: 'US:en', query: 'asylum' }, ...window, { deferSimpleFilter: true }).map(i => i.url)).toEqual(['https://news.example/a', 'https://news.example/b'])
+  })
+  it('matches terms at word starts and ignores the outlet name', () => {
+    expect(mentions('Public transport strike', 'sport')).toBe(false)
+    expect(mentions('Deported families return', 'deport')).toBe(true)
+    expect(simpleFilterPasses({ query_terms: ['x'], require_any: ['Russia'] }, 'Trade talks', '', { locations: ['US'] })).toBe(false)
+    const rule = { bucket_name: 'D', lane: 'rss', enabled: true, logic: { action_core: ['deport'] } }
+    const xml = feed([{ title: 'Canada to deport 40 people - Mexico News Daily', link: 'https://news.example/a' }]).replace('>Reuters<', '>Mexico News Daily<')
+    expect(rssItems(xml, project, rule, { label: 'Strict', query: 'deport' }, ...window)).toHaveLength(0)
+    expect(rssItems(xml.replace('Canada to', 'Mexico to'), project, rule, { label: 'Strict', query: 'deport' }, ...window)).toHaveLength(1)
   })
   it('covers a long absence with week-long windows', () => {
     expect(rssWindows('2026-09-01T12:00:00.000Z', '2026-09-20T00:00:00.000Z').map(w => w.start.slice(0, 10))).toEqual(['2026-09-01', '2026-09-08', '2026-09-15'])

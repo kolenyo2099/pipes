@@ -11,20 +11,26 @@ const orGroup = terms => terms.length > 1 ? `(${terms.map(quote).join(' OR ')})`
 const join = parts => parts.filter(Boolean).join(' ').replace(/\s+/g, ' ').trim()
 const clamp = q => q.length > MAX_QUERY_LEN ? q.slice(0, MAX_QUERY_LEN) : q
 const stripWhen = q => q.replace(/\b(?:when|after|before):\S+/gi, '').replace(/\s+/g, ' ').trim()
+// Word-start match, case- and accent-insensitive: "deport" finds "deported" but "sport" no longer finds "transport".
+// ponytail: prefix match, so "Niger" still finds "Nigeria"; add a require_any term or switch to whole words if that bites.
+const fold = s => String(s).toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/\s+/g, ' ').trim()
+const UNSPACED = /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}]/u // scripts without spaces between words
+export function mentions(text, term) {
+  const t = fold(term), hay = fold(text)
+  if (!t) return false
+  return UNSPACED.test(t) ? hay.includes(t) : new RegExp(`(?<![\\p{L}\\p{N}])${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'u').test(hay)
+}
 const simpleTerms = logic => strings(logic, 'query_terms').length ? strings(logic, 'query_terms') : strings(logic, 'focus_terms')
 
 // Shared post-fetch filter for RSS and Media Cloud simple-mode rules.
 export function simpleFilterPasses(logic, title, snippet = '', normalized = {}) {
   if (!simpleTerms(logic).length) return true
   const terms = strings(logic, 'require_any')
-  const text = `${title || ''} ${snippet || ''}`.toLowerCase()
+  const text = `${title || ''} ${snippet || ''}`
   const entities = ['persons', 'organizations', 'locations', 'miscellaneous']
     .flatMap(key => Array.isArray(normalized?.[key]) ? normalized[key] : [])
-    .filter(value => typeof value === 'string' && value.trim()).map(value => value.toLowerCase())
-  return !terms.length || terms.some(term => {
-    const lower = term.toLowerCase()
-    return text.includes(lower) || entities.some(entity => entity.includes(lower) || lower.includes(entity))
-  })
+    .filter(value => typeof value === 'string' && value.trim())
+  return !terms.length || terms.some(term => mentions(text, term) || entities.some(entity => mentions(entity, term) || mentions(term, entity)))
 }
 
 const projectCodes = project => project.countries_focus.map(c => String(c).toUpperCase())
@@ -124,16 +130,19 @@ const ALIASES = {
 }
 const phraseIn = (haystack, needle) => { const n = compare(needle); return !!n && ` ${haystack} `.includes(` ${n} `) }
 const countryIn = (code, haystack) => [countryName(code), ...(ALIASES[code] || [])].some(alias => phraseIn(haystack, alias))
-const found = (terms, lower) => terms.filter(t => lower.includes(t.toLowerCase()))
+// Google appends the outlet to every title and description; drop it, since "Mexico News Daily" is not a story about Mexico.
+const matchText = item => { const text = [item.title, item.descriptionText, item.cluster.join(' ')].join(' '); return item.sourceName ? text.replaceAll(item.sourceName, ' ') : text }
+const found = (terms, text) => terms.filter(t => mentions(text, t))
 
 export function matchItem(project, rule, item, { deferSimpleFilter = false } = {}) {
   const logic = rule.logic || {}
   if (simpleTerms(logic).length) {
+    // Google News matches loosely (synonyms, translations, article body), so a story must actually mention a search term.
+    if (!simpleTerms(logic).some(t => mentions(matchText(item), t))) return null
     if (!deferSimpleFilter && !simpleFilterPasses(logic, item.title, item.descriptionText)) return null
     return { score: 1, core: [], alt: [], people: [], organizations: [], countries: [] }
   }
-  const combined = [item.title, item.descriptionText, item.cluster.join(' '), item.sourceName || '', item.sourceUrl || ''].join(' ')
-  const lower = combined.toLowerCase(), normalized = compare(combined), titleLower = item.title.toLowerCase()
+  const lower = matchText(item), normalized = compare(lower)
   if (found(strings(logic, 'exclude'), lower).length) return null
   const coreTerms = strings(logic, 'action_core'), altTerms = strings(logic, 'action_alt')
   const core = found(coreTerms, lower), alt = found(altTerms, lower)
@@ -144,7 +153,7 @@ export function matchItem(project, rule, item, { deferSimpleFilter = false } = {
   if (extra.length && (logic.countries_mode === 'any' ? !extraFound.length : extraFound.length !== extra.length)) return null
   const people = found(strings(logic, 'people'), lower), organizations = found(strings(logic, 'organizations'), lower)
   const countries = [...base, ...extra].filter(c => countryIn(c, normalized)).map(countryName)
-  const score = Math.max(0, ...core.map(t => titleLower.includes(t.toLowerCase()) ? 4 : 3))
+  const score = Math.max(0, ...core.map(t => mentions(item.title, t) ? 4 : 3))
     + (alt.length ? 2 : 0) + (people.length ? 2 : 0) + (organizations.length ? 2 : 0) + (countries.length ? 1 : 0)
   return score > 0 ? { score, core, alt, people, organizations, countries } : null
 }
