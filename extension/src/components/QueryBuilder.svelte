@@ -11,6 +11,9 @@
   import { onMount, onDestroy } from 'svelte'
   import { api } from '../api.js'
   import MediaCloudConfig from './MediaCloudConfig.svelte'
+  import CountryRows from './CountryRows.svelte'
+  import { countryRows, hasRows } from '../backend/ontology.js'
+  import { compileQueries } from '../backend/rss.js'
   import { cloneMediaCloudCollections, mediaCloudCollectionsForRule } from '../lib/mediacloudRules.js'
   import BlueskyAccount from './BlueskyAccount.svelte'
   import TelegramAccount from './TelegramAccount.svelte'
@@ -41,6 +44,9 @@
   }
 
   function switchTab(lane) {
+    // An untouched tab starts from the countries already set on another tab, so they are typed once.
+    const from = [activeTab, ...COUNTRY_LANES].find(other => ownRows.has(other))
+    if (COUNTRY_LANES.includes(lane) && !ownRows.has(lane) && from) countryState = { ...countryState, [lane]: cloneRows(countryState[from]) }
     activeTab = lane
     mediaCloudError = ''
   }
@@ -76,6 +82,27 @@
     if (lane === 'bluesky') return _blueskyRule
     if (lane === 'telegram') return _telegramRule
     return null
+  }
+
+  // ── Rule countries: the same three rows (all of / any of / none of) on the Events, GKG, Google News and Media Cloud tabs ──
+  const COUNTRY_LANES = ['events', 'doc', 'rss', 'mediacloud']
+  const cloneRows = rows => ({ all: [...rows.all], any: [...rows.any], any2: [...rows.any2], none: [...rows.none] })
+  let countryState = Object.fromEntries(COUNTRY_LANES.map(lane => [lane, cloneRows(countryRows(lane, existingRuleForLane(lane)?.logic))]))
+  // A new rule starts by requiring the United States on Events, the most common investigator use-case.
+  if (!rule) countryState.events.all = ['US']
+  let ownRows = new Set(COUNTRY_LANES.filter(existingRuleForLane)) // tabs whose rows were saved or edited
+  function setRows(lane, rows) {
+    markLane(lane)
+    ownRows = new Set([...ownRows, lane])
+    countryState = { ...countryState, [lane]: rows }
+  }
+  const rowKeys = rows => ({ countries_all: [...rows.all], countries_any: [...rows.any], countries_none: [...rows.none],
+    ...(rows.any2.length ? { countries_any2: [...rows.any2] } : {}) })
+  $: countryNames = Object.fromEntries((ontology.countries || []).map(c => [String(c.code).toUpperCase(), c.name]))
+  function rowLines(rows, names = countryNames) {
+    const join = (codes, separator) => codes.map(code => names[code] || code).join(separator)
+    return [rows.all.length && `All of: ${join(rows.all, ' AND ')}`, rows.any.length && `Any of: ${join(rows.any, ' OR ')}`,
+      rows.any2.length && `And any of: ${join(rows.any2, ' OR ')}`, rows.none.length && `None of: ${join(rows.none, ', ')}`].filter(Boolean)
   }
 
   // ── X, Bluesky and Telegram tab state ────────────────────────────────────────
@@ -148,70 +175,14 @@
   let selectedCodes     = initSelectedCodes()   // Set<string> of 3-digit CAMEO codes
   let expandedCats      = new Set()             // Set<string> of category keys (UI expand)
 
-  // Required actor countries: list of CAMEO 3-letter codes (e.g. ['USA', 'VEN']).
-  // Migrate from legacy require_us_actor boolean if needed.
-  let requiredActors = (() => {
-    if (_eventsRule?.logic?.required_actor_countries?.length > 0)
-      return [..._eventsRule.logic.required_actor_countries]
-    if (_eventsRule?.logic?.require_us_actor)
-      return ['USA']
-    // Default for new rules: require USA (the most common investigator use-case)
-    if (!rule) return ['USA']
-    return []
-  })()
-
   let selectedActorTypes = [...(_eventsRule?.logic?.actor_type_filter || [])]
 
-  // required_countries_mode: which GDELT fields the required-country list is matched against.
-  //   "actor" – Actor1/Actor2CountryCode (CAMEO 3-letter) — most precise, default
-  //   "geo"   – ActionGeo / Actor1Geo / Actor2Geo CountryCode (FIPS 2-letter)
+  // country_role: which GDELT fields a country in the rows is matched against.
+  //   "actor" – Actor1/Actor2CountryCode — most precise, default
+  //   "geo"   – ActionGeo / Actor1Geo / Actor2Geo CountryCode
   //   "any"   – all five country fields — best recall for non-English sources
-  let requiredCountriesMode = _eventsRule?.logic?.required_countries_mode || 'actor'
-
-  // ── Country helpers for actor requirement (Events) ────────────────────────
-  $: sortedCountries = (ontology.countries || [])
-    .filter(c => c.cameo)
-    .sort((a, b) => a.name.localeCompare(b.name))
-
-  $: cameoToName = Object.fromEntries(
-    (ontology.countries || [])
-      .filter(c => c.cameo)
-      .map(c => [c.cameo.toUpperCase(), c.name])
-  )
-
-  // ── Country helpers for GKG also_countries ────────────────────────────────
-  // Countries with FIPS codes (resolvable by the Rust GKG matcher).
-  $: alsoCountriesOptions = (ontology.countries || [])
-    .filter(c => c.fips && c.name !== ruleName.trim() && !builderState.also_countries.includes(c.name))
-    .sort((a, b) => a.name.localeCompare(b.name))
-
-  function addAlsoCountry(e) {
-    const val = e.target.value
-    if (val && !builderState.also_countries.includes(val)) {
-      markLane('doc')
-      builderState = { ...builderState, also_countries: [...builderState.also_countries, val] }
-    }
-    e.target.value = ''
-  }
-
-  function removeAlsoCountry(name) {
-    markLane('doc')
-    builderState = { ...builderState, also_countries: builderState.also_countries.filter(n => n !== name) }
-  }
-
-  function addRequiredActor(e) {
-    const val = e.target.value
-    if (val && !requiredActors.includes(val)) {
-      markLane('events')
-      requiredActors = [...requiredActors, val]
-    }
-    e.target.value = ''   // reset the select
-  }
-
-  function removeRequiredActor(cameo) {
-    markLane('events')
-    requiredActors = requiredActors.filter(c => c !== cameo)
-  }
+  // Rules saved before the three rows called it required_countries_mode.
+  let countryRole = _eventsRule?.logic?.country_role || _eventsRule?.logic?.required_countries_mode || 'actor'
 
   // ── Category helpers ──────────────────────────────────────────────────────────
   function catSubcodes(cat) { return cat.subcodes || [] }
@@ -252,12 +223,9 @@
   // ── DOC tab state ─────────────────────────────────────────────────────────────
   const defaultBuilderState = () => ({
     themes: [],
-    required_countries: [],
-    required_countries_mode: 'all',
-    also_countries: [],
-    also_countries_mode: 'all',
     persons: [],
     organizations: [],
+    exclude: [],
     adm1_codes: [],
   })
 
@@ -271,15 +239,6 @@
         // Legacy DOC API builder state — extract themes only
         base.themes = [...(_docRule.logic._builder_state.themes || [])]
       }
-      if (Array.isArray(_docRule.logic?.required_countries)) {
-        base.required_countries = [..._docRule.logic.required_countries]
-      }
-      base.required_countries_mode = _docRule.logic?.required_countries_mode || 'all'
-      // Load also_countries if present
-      if (Array.isArray(_docRule.logic?.also_countries)) {
-        base.also_countries = [..._docRule.logic.also_countries]
-      }
-      base.also_countries_mode = _docRule.logic?.also_countries_mode || 'all'
       // Load persons, organizations, adm1_codes if present
       if (Array.isArray(_docRule.logic?.persons)) {
         base.persons = [..._docRule.logic.persons]
@@ -290,6 +249,9 @@
       if (Array.isArray(_docRule.logic?.adm1_codes)) {
         base.adm1_codes = [..._docRule.logic.adm1_codes]
       }
+      if (Array.isArray(_docRule.logic?.exclude)) {
+        base.exclude = [..._docRule.logic.exclude]
+      }
     }
     return base
   })()
@@ -298,27 +260,7 @@
   let personInput = ''
   let orgInput = ''
   let adm1Input = ''
-
-  $: gkgRequiredCountryOptions = (ontology.countries || [])
-    .filter(c => c.fips && !builderState.required_countries.includes(c.name))
-    .sort((a, b) => a.name.localeCompare(b.name))
-
-  function addRequiredGkgCountry(e) {
-    const val = e.target.value
-    if (val && !builderState.required_countries.includes(val)) {
-      markLane('doc')
-      builderState = { ...builderState, required_countries: [...builderState.required_countries, val] }
-    }
-    e.target.value = ''
-  }
-
-  function removeRequiredGkgCountry(name) {
-    markLane('doc')
-    builderState = {
-      ...builderState,
-      required_countries: builderState.required_countries.filter(n => n !== name),
-    }
-  }
+  let gkgExcludeInput = ''
 
   function addPerson() {
     const name = personInput.trim()
@@ -346,6 +288,19 @@
     builderState = { ...builderState, organizations: builderState.organizations.filter(o => o !== name) }
   }
 
+  function addGkgExclude() {
+    const name = gkgExcludeInput.trim()
+    if (name && !builderState.exclude.includes(name)) {
+      markLane('doc')
+      builderState = { ...builderState, exclude: [...builderState.exclude, name] }
+    }
+    gkgExcludeInput = ''
+  }
+  function removeGkgExclude(name) {
+    markLane('doc')
+    builderState = { ...builderState, exclude: builderState.exclude.filter(o => o !== name) }
+  }
+
   function addAdm1() {
     const code = adm1Input.trim().toUpperCase()
     if (code && !builderState.adm1_codes.includes(code)) {
@@ -361,8 +316,6 @@
 
   // ── Headline-search state (RSS and Media Cloud stay fully isolated) ───────────
   const defaultHeadlineState = () => ({
-    countries: [],
-    countries_mode: 'all',
     people: [],
     organizations: [],
     action_core: [],
@@ -374,8 +327,6 @@
     const base = defaultHeadlineState()
     const logic = sourceRule?.logic
     if (!logic) return base
-    base.countries = [...(logic.countries || [])]
-    base.countries_mode = logic.countries_mode || 'all'
     base.people = [...(logic.people || [])]
     base.organizations = [...(logic.organizations || [])]
     base.action_core = [...(logic.action_core || [])]
@@ -570,40 +521,6 @@
   $: headlineEditorStep = headlineLane === 'mediacloud' ? headlineStep - 1 : headlineStep
   $: headlineStepOffset = headlineLane === 'mediacloud' ? 1 : 0
 
-  $: rssCountriesByCode = Object.fromEntries(
-    (ontology.countries || []).map(c => [c.code, c.name])
-  )
-
-  $: rssProjectCountryNames = projectCountries
-    .map(code => rssCountriesByCode[code] || code)
-    .filter(Boolean)
-
-  $: rssCountryOptions = (ontology.countries || [])
-    .filter(c => c.code && !projectCountries.includes(c.code) && !headlineState.countries.includes(c.code))
-    .sort((a, b) => a.name.localeCompare(b.name))
-
-  function addHeadlineCountry(e) {
-    const code = e.target.value
-    if (code && !headlineState.countries.includes(code)) {
-      replaceHeadlineState(headlineLane, {
-        ...headlineState,
-        countries: [...headlineState.countries, code],
-      })
-    }
-    e.target.value = ''
-  }
-
-  function removeHeadlineCountry(code) {
-    replaceHeadlineState(headlineLane, {
-      ...headlineState,
-      countries: headlineState.countries.filter(value => value !== code),
-    })
-  }
-
-  function setHeadlineCountriesMode(mode) {
-    replaceHeadlineState(headlineLane, { ...headlineState, countries_mode: mode })
-  }
-
   function pushUnique(list, value) {
     const normalized = value.trim()
     if (!normalized || list.includes(normalized)) return list
@@ -685,88 +602,14 @@
     })
   }
 
-  function quoteTerm(term) {
-    return /\s/.test(term) ? `"${term}"` : term
-  }
-
-  function groupedOr(terms) {
-    const filtered = terms.filter(Boolean)
-    if (filtered.length === 0) return ''
-    if (filtered.length === 1) return quoteTerm(filtered[0])
-    return `(${filtered.map(quoteTerm).join(' OR ')})`
-  }
-
-  function normalizeQueryParts(parts) {
-    return parts
-      .filter(Boolean)
-      .join(' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-  }
-
-  function clampQuery(query, maxLen = 1200) {
-    return query.length <= maxLen ? query : `${query.slice(0, maxLen - 1).trim()}…`
-  }
-
-  function compileRssQueries(state) {
-    const extraCountryNames = state.countries
-      .map(code => rssCountriesByCode[code] || code)
-      .filter(Boolean)
-
-    const projectCountryClause = rssProjectCountryNames.length > 0
-      ? groupedOr(rssProjectCountryNames)
-      : ''
-    const extraCountryClause = state.countries_mode === 'all'
-      ? extraCountryNames.map(quoteTerm).join(' ')
-      : groupedOr(extraCountryNames)
-    const countryClause = normalizeQueryParts([projectCountryClause, extraCountryClause])
-
-    const actorTerms = [...state.people.slice(0, 2), ...state.organizations.slice(0, 2)]
-    const actorClause = groupedOr(actorTerms)
-    const coreClause = groupedOr(state.action_core.slice(0, 4))
-    const balancedActionClause = groupedOr([
-      ...state.action_core.slice(0, 2),
-      ...state.action_alt.slice(0, 4),
-    ])
-    const recallActionClause = groupedOr([
-      ...state.action_core.slice(0, 2),
-      ...state.action_alt.slice(0, 2),
-    ])
-    const excludeClause = state.exclude
-      .slice(0, 5)
-      .map(term => `-${quoteTerm(term)}`)
-      .join(' ')
-
-    const queries = [
-      {
-        label: 'Strict',
-        query: normalizeQueryParts([countryClause, actorClause, coreClause, excludeClause, 'when:1d']),
-      },
-      {
-        label: 'Balanced',
-        query: normalizeQueryParts([countryClause, balancedActionClause, actorClause, excludeClause, 'when:1d']),
-      },
-      {
-        label: 'Recall',
-        query: normalizeQueryParts([countryClause, recallActionClause, excludeClause, 'when:1d']),
-      },
-    ]
-
-    return queries
-      .map(q => ({ ...q, query: clampQuery(q.query) }))
-      .filter(q => q.query)
-      .filter((q, idx, all) => all.findIndex(other => other.query === q.query) === idx)
-  }
-
-  $: headlinePreviewQueries = compileRssQueries(headlineState)
+  // The searches the collector will run, compiled by the collector's own code.
+  $: headlinePreviewQueries = compileQueries({ countries_focus: projectCountries }, { logic: { ...rowKeys(countryState[headlineLane]), ...headlineState } })
 
   $: headlinePreviewSummary = [
-    rssProjectCountryNames.length > 0
-      ? `Project countries: ${rssProjectCountryNames.join(' OR ')}`
+    projectCountries.length > 0
+      ? `Project scope: any of ${projectCountries.map(code => countryNames[code] || code).join(', ')}`
       : 'Project countries are not set yet',
-    headlineState.countries.length > 0
-      ? `Additional geographies: ${headlineState.countries.map(code => rssCountriesByCode[code] || code).join(headlineState.countries_mode === 'all' ? ' + ' : ' OR ')}`
-      : 'No additional geography added',
+    ...rowLines(countryState[headlineLane], countryNames),
     headlineState.people.length > 0 ? `People: ${headlineState.people.join(' OR ')}` : '',
     headlineState.organizations.length > 0 ? `Organizations: ${headlineState.organizations.join(' OR ')}` : '',
     headlineState.action_core.length > 0 ? `Core headline phrases: ${headlineState.action_core.join(' OR ')}` : '',
@@ -810,9 +653,9 @@
   }
 
   // ── Plain-English preview text ────────────────────────────────────────────
-  $: eventsPreview = buildEventsPreview(selectedCodes, requiredActors, selectedActorTypes, cameoToName)
+  $: eventsPreview = buildEventsPreview(selectedCodes, countryState.events, countryRole, selectedActorTypes, countryNames)
 
-  function buildEventsPreview(codes, reqActors, actorTypes, codeToName) {
+  function buildEventsPreview(codes, rows, role, actorTypes, names) {
     const lines = []
     const activeCats = (ontology.event_categories || []).filter(cat =>
       catSubcodes(cat).some(s => codes.has(s.code))
@@ -830,9 +673,9 @@
         }
       }
     }
-    if (reqActors.length > 0) {
-      const names = reqActors.map(c => codeToName[c] || c).join(' AND ')
-      lines.push(`Where ${names} ${reqActors.length === 1 ? 'is' : 'are'} explicit actors`)
+    if (hasRows(rows)) {
+      lines.push(...rowLines(rows, names))
+      lines.push(`A country counts as ${{ actor: 'a participant', geo: 'the location', any: 'a participant or the location' }[role]}`)
     }
     const typeLabels = (ontology.actor_types || [])
       .filter(t => actorTypes.includes(t.code)).map(t => t.label)
@@ -922,26 +765,25 @@
 
   function applyLaneLogic(lane, logic) {
     if (lane === 'doc' || lane === 'context') {
-      // GKG rule: load themes + also_countries from logic; fall back to legacy _builder_state
+      // GKG rule: load themes and names from logic; fall back to legacy _builder_state
       if (Array.isArray(logic?.themes)) {
         builderState = {
           ...defaultBuilderState(),
           themes: [...logic.themes],
-          required_countries: [...(logic.required_countries || [])],
-          required_countries_mode: logic.required_countries_mode || 'all',
-          also_countries: [...(logic.also_countries || [])],
-          also_countries_mode: logic.also_countries_mode || 'all',
           persons: [...(logic.persons || [])],
           organizations: [...(logic.organizations || [])],
+          exclude: [...(logic.exclude || [])],
           adm1_codes: [...(logic.adm1_codes || [])],
         }
       } else {
         // Legacy preset — extract themes only
         builderState = { ...defaultBuilderState(), themes: [...(logic._builder_state?.themes || [])] }
       }
+      setRows('doc', cloneRows(countryRows('doc', logic)))
     } else if (lane === 'rss' || lane === 'mediacloud') {
       const normalizedLane = lane === 'mediacloud' ? 'mediacloud' : 'rss'
       const sourceRule = { logic }
+      setRows(normalizedLane, cloneRows(countryRows(normalizedLane, logic)))
       replaceHeadlineState(normalizedLane, headlineStateFromRule(sourceRule), false)
       replaceHeadlineSimpleState(normalizedLane, simpleStateFromRule(sourceRule), false)
       if (normalizedLane === 'mediacloud') {
@@ -958,9 +800,9 @@
       social[lane] = { ...social[lane], search: logic[`${lane}_query`] || '', accounts: (logic[`${lane}_accounts`] || []).join(', ') }
     } else {
       selectedCodes = new Set(logic.event_code_prefix || [])
-      requiredActors = [...(logic.required_actor_countries || [])]
+      setRows('events', cloneRows(countryRows('events', logic)))
       selectedActorTypes = [...(logic.actor_type_filter || [])]
-      requiredCountriesMode = logic.required_countries_mode || 'actor'
+      countryRole = logic.country_role || logic.required_countries_mode || 'actor'
     }
   }
 
@@ -974,10 +816,8 @@
       .filter(cat => catSubcodes(cat).some(s => selectedCodes.has(s.code)))
       .map(cat => cat.key)
     return {
-      required_actor_countries: requiredActors,
-      required_countries_mode: requiredCountriesMode,
-      require_us_actor: requiredActors.includes('USA'),
-      actor_country_filter: [],
+      ...rowKeys(countryState.events),
+      country_role: countryRole,
       event_code_prefix: eventCodePrefixes,
       actor_type_filter: selectedActorTypes,
       description: eventsPreview.join('. '),
@@ -989,11 +829,9 @@
     const themeDesc = builderState.themes.length > 0
       ? builderState.themes.join(' + ')
       : 'all articles'
-    const alsoDesc = builderState.also_countries.length > 0
-      ? ` + also mentions: ${builderState.also_countries.join(builderState.also_countries_mode === 'any' ? ' OR ' : ' + ')}`
-      : ''
-    const requiredDesc = builderState.required_countries.length > 0
-      ? ` + required countries: ${builderState.required_countries.join(builderState.required_countries_mode === 'any' ? ' OR ' : ' + ')}`
+    const countryDesc = rowLines(countryState.doc).map(line => ` + ${line}`).join('')
+    const excludeDesc = builderState.exclude.length > 0
+      ? ` + not: ${builderState.exclude.join(', ')}`
       : ''
     const personsDesc = builderState.persons.length > 0
       ? ` + persons: ${builderState.persons.join(', ')}`
@@ -1006,14 +844,12 @@
       : ''
     return {
       themes: [...builderState.themes],
-      required_countries: [...builderState.required_countries],
-      required_countries_mode: builderState.required_countries_mode,
-      also_countries: [...builderState.also_countries],
-      also_countries_mode: builderState.also_countries_mode,
+      ...rowKeys(countryState.doc),
       persons: [...builderState.persons],
       organizations: [...builderState.organizations],
+      exclude: [...builderState.exclude],
       adm1_codes: [...builderState.adm1_codes],
-      description: `GKG: ${themeDesc}${requiredDesc}${alsoDesc}${personsDesc}${orgsDesc}${adm1Desc}`,
+      description: `GKG: ${themeDesc}${countryDesc}${personsDesc}${orgsDesc}${excludeDesc}${adm1Desc}`,
     }
   }
 
@@ -1044,14 +880,7 @@
     const state = lane === 'mediacloud' ? mediaCloudState : rssState
     const simpleMode = lane === 'mediacloud' ? mediaCloudSimpleMode : rssSimpleMode
     if (simpleMode) return buildHeadlineSimpleLogic(lane)
-    const projectCountryDesc = rssProjectCountryNames.length > 0
-      ? `project countries: ${rssProjectCountryNames.join(' OR ')}`
-      : 'project countries not set'
-    const countryDesc = state.countries.length > 0
-      ? ` + extra geography: ${state.countries
-          .map(code => rssCountriesByCode[code] || code)
-          .join(state.countries_mode === 'all' ? ' + ' : ' OR ')}`
-      : ''
+    const countryDesc = ['project countries', ...rowLines(countryState[lane])].join(' + ')
     const actionDesc = state.action_core.length > 0
       ? state.action_core.join(' OR ')
       : 'headline keywords not set'
@@ -1066,25 +895,22 @@
       : ''
     const sourceName = lane === 'mediacloud' ? 'Media Cloud' : 'RSS'
     const built = {
-      countries: [...state.countries],
-      countries_mode: state.countries_mode,
+      ...rowKeys(countryState[lane]),
       people: [...state.people],
       organizations: [...state.organizations],
       action_core: [...state.action_core],
       action_alt: [...state.action_alt],
       exclude: [...state.exclude],
-      description: `${sourceName}: ${projectCountryDesc}${countryDesc} + ${actionDesc}${altDesc}${actorDesc}${excludeDesc}`,
+      description: `${sourceName}: ${countryDesc} + ${actionDesc}${altDesc}${actorDesc}${excludeDesc}`,
     }
-    if (lane === 'mediacloud') {
-      built.mediacloud_collections = cloneMediaCloudCollections(mediaCloudDraftCollections)
-    } else {
-      built.query_plan = compileRssQueries(state).map(query => query.query)
-    }
+    // No saved query plan: the collector compiles the searches on every run, so they follow the project's countries.
+    if (lane === 'mediacloud') built.mediacloud_collections = cloneMediaCloudCollections(mediaCloudDraftCollections)
     return built
   }
 
   const HEADLINE_LOGIC_KEYS = [
-    'countries', 'countries_mode', 'people', 'organizations', 'action_core',
+    'countries', 'countries_mode', 'countries_all', 'countries_any', 'countries_any2', 'countries_none',
+    'people', 'organizations', 'action_core',
     'action_alt', 'exclude', 'query_plan', 'query_terms', 'focus_terms',
     'require_any', 'locales', 'mediacloud_collections', 'description',
   ]
@@ -1135,7 +961,7 @@
     if (rules.length > 1) {
       logic = { rules }
     } else if (activeTab === 'doc') {
-      // GKG preset: themes, also_countries, persons, organizations, adm1_codes, description
+      // GKG preset: themes, country rows, persons, organizations, adm1_codes, description
       logic = { ...buildDocLogic(), description: name }
     } else if (activeTab === 'rss' || activeTab === 'mediacloud' || SOCIAL_LANES.includes(activeTab)) {
       logic = { ...logicForLane(activeTab), description: name }
@@ -1422,58 +1248,36 @@
             {/each}
           </div>
 
-          <!-- Required actor countries -->
+          <!-- Countries -->
           <div class="qb-section">
-            <h3 class="qb-section-title">Required actors <span class="optional">(optional)</span></h3>
-            <p class="qb-section-hint">
-              ALL listed countries must appear in the event. Leave empty to match by project-country or location only.
-            </p>
-            <div class="actor-req-row">
-              {#each requiredActors as cameo}
-                <span class="actor-req-chip">
-                  {cameoToName[cameo] || cameo}
-                  <button
-                    class="chip-remove"
-                    on:click={() => removeRequiredActor(cameo)}
-                    title="Remove {cameoToName[cameo] || cameo}"
-                  >×</button>
-                </span>
-              {/each}
-              <select class="actor-req-add" on:change={addRequiredActor}>
-                <option value="">+ Add country…</option>
-                {#each sortedCountries as c}
-                  {#if !requiredActors.includes(c.cameo.toUpperCase())}
-                    <option value={c.cameo.toUpperCase()}>{c.name}</option>
-                  {/if}
-                {/each}
-              </select>
-            </div>
+            <h3 class="qb-section-title">Countries <span class="optional">(optional)</span></h3>
+            <CountryRows rows={countryState.events} countries={ontology.countries || []} {projectCountries} onChange={rows => setRows('events', rows)} />
 
-            {#if requiredActors.length > 0}
-              <!-- Match mode: where in the GDELT row the required country must appear -->
+            {#if hasRows(countryState.events)}
+              <!-- Role: where in the GDELT row a listed country must appear -->
               <div class="req-mode-row">
-                <span class="req-mode-label">Match in</span>
+                <span class="req-mode-label">A country counts as</span>
                 {#each [
-                  { value: 'actor', label: 'Actor fields', tip: 'Actor1 / Actor2 country code — most precise, may miss non-English articles' },
-                  { value: 'geo',   label: 'Geo fields',   tip: 'Action / Actor geo country code — catches events located in the country' },
-                  { value: 'any',   label: 'Any field',    tip: 'Actor or geo — broadest recall, best for multilingual coverage' },
+                  { value: 'actor', label: 'A participant', tip: 'Actor1 / Actor2 country code — most precise, may miss non-English articles' },
+                  { value: 'geo',   label: 'The location',  tip: 'Action / Actor geo country code — catches events located in the country' },
+                  { value: 'any',   label: 'Either',        tip: 'Actor or geo — broadest recall, best for multilingual coverage' },
                 ] as opt}
                   <button
                     class="req-mode-btn"
-                    class:active={requiredCountriesMode === opt.value}
+                    class:active={countryRole === opt.value}
                     title={opt.tip}
-                    on:click={() => { markLane('events'); requiredCountriesMode = opt.value }}
+                    on:click={() => { markLane('events'); countryRole = opt.value }}
                   >{opt.label}</button>
                 {/each}
               </div>
-              {#if requiredCountriesMode === 'any'}
+              {#if countryRole === 'any'}
                 <p class="req-mode-hint">
-                  ℹ️ <strong>Any field</strong> gives the most results — useful when non-English sources are important —
+                  ℹ️ <strong>Either</strong> gives the most results — useful when non-English sources are important —
                   but may include events where the country is only mentioned geographically, not as a participant.
                 </p>
-              {:else if requiredCountriesMode === 'geo'}
+              {:else if countryRole === 'geo'}
                 <p class="req-mode-hint">
-                  ℹ️ <strong>Geo fields</strong> match events that physically occurred in the required country,
+                  ℹ️ <strong>The location</strong> matches events that physically occurred in the country,
                   even if that country isn't coded as an actor. Useful when the action takes place on a country's soil.
                 </p>
               {/if}
@@ -1530,59 +1334,15 @@
           <!-- About GKG -->
           <p class="qb-explainer">
             The GKG lane downloads GDELT's Global Knowledge Graph flat files every 15 minutes.
-            Articles are matched by project scope, explicit rule countries, and optionally by
+            Articles are matched by the countries they mention and optionally by
             <strong>topic tags</strong>.
             Both English and translated sources are covered with no extra configuration.
           </p>
 
-          <!-- Project scope -->
+          <!-- Countries -->
           <div class="qb-section">
-            <h3 class="qb-section-title">Project scope</h3>
-            <p class="qb-section-hint">
-              Articles are filtered to those that mention any of the project's focus countries
-              via GDELT's FIPS country codes in the V1LOCATIONS column — the same primary gate
-              used by the Events lane. Use <em>Required countries</em> below to bind this rule
-              to a specific country or country set.
-            </p>
-          </div>
-
-          <!-- Required countries -->
-          <div class="qb-section">
-            <h3 class="qb-section-title">Required countries <span class="optional">(optional)</span></h3>
-            <p class="qb-section-hint">
-              These countries must appear in the article for this rule to match. Use this for
-              patterns like United States project scope + Ghana required country.
-            </p>
-            <div class="actor-req-row">
-              {#each builderState.required_countries as name}
-                <span class="actor-req-chip">
-                  {name}
-                  <button class="chip-remove" on:click={() => removeRequiredGkgCountry(name)} title="Remove {name}">×</button>
-                </span>
-              {/each}
-              <select class="actor-req-add" on:change={addRequiredGkgCountry}>
-                <option value="">+ Add country…</option>
-                {#each gkgRequiredCountryOptions as c}
-                  <option value={c.name}>{c.name}</option>
-                {/each}
-              </select>
-            </div>
-            {#if builderState.required_countries.length > 1}
-              <div class="req-mode-row">
-                <span class="req-mode-label">Require</span>
-                {#each [
-                  { value: 'all', label: 'All required', tip: 'Every listed country must appear' },
-                  { value: 'any', label: 'Any one', tip: 'Any one listed country can satisfy this requirement' },
-                ] as opt}
-                  <button
-                    class="req-mode-btn"
-                    class:active={builderState.required_countries_mode === opt.value}
-                    title={opt.tip}
-                    on:click={() => { markLane('doc'); builderState = { ...builderState, required_countries_mode: opt.value } }}
-                  >{opt.label}</button>
-                {/each}
-              </div>
-            {/if}
+            <h3 class="qb-section-title">Countries <span class="optional">(optional)</span></h3>
+            <CountryRows rows={countryState.doc} countries={ontology.countries || []} {projectCountries} onChange={rows => setRows('doc', rows)} />
           </div>
 
           <!-- Theme tags (optional) -->
@@ -1643,45 +1403,6 @@
             </div>
           </div>
 
-          <!-- Also mentions (co-country filter) -->
-          <div class="qb-section">
-            <h3 class="qb-section-title">Also mentions <span class="optional">(optional)</span></h3>
-            <p class="qb-section-hint">
-              Article must also mention these countries according to the mode below —
-              useful for tracking pair patterns like US + (Mexico OR Ghana).
-            </p>
-              <div class="actor-req-row">
-                {#each builderState.also_countries as name}
-                <span class="actor-req-chip">
-                  {name}
-                  <button class="chip-remove" on:click={() => removeAlsoCountry(name)} title="Remove {name}">×</button>
-                </span>
-              {/each}
-              <select class="actor-req-add" on:change={addAlsoCountry}>
-                <option value="">+ Add country…</option>
-                {#each alsoCountriesOptions as c}
-                  <option value={c.name}>{c.name}</option>
-                {/each}
-              </select>
-            </div>
-            {#if builderState.also_countries.length > 1}
-              <div class="req-mode-row">
-                <span class="req-mode-label">Require</span>
-                {#each [
-                  { value: 'all', label: 'All mentioned', tip: 'Every listed country must also appear' },
-                  { value: 'any', label: 'Any one', tip: 'Any one listed country can satisfy the co-country requirement' },
-                ] as opt}
-                  <button
-                    class="req-mode-btn"
-                    class:active={builderState.also_countries_mode === opt.value}
-                    title={opt.tip}
-                    on:click={() => { markLane('doc'); builderState = { ...builderState, also_countries_mode: opt.value } }}
-                  >{opt.label}</button>
-                {/each}
-              </div>
-            {/if}
-          </div>
-
           <!-- Person names (optional) -->
           <div class="qb-section">
             <h3 class="qb-section-title">Person names <span class="optional">(optional)</span></h3>
@@ -1738,6 +1459,34 @@
             </div>
           </div>
 
+          <!-- Excluded names (optional) -->
+          <div class="qb-section">
+            <h3 class="qb-section-title">Exclude people or organizations <span class="optional">(optional)</span></h3>
+            <p class="qb-section-hint">
+              Skip articles that mention any of these names.
+            </p>
+            {#if builderState.exclude.length > 0}
+              <div class="term-pills" style="margin-bottom:0.4rem">
+                {#each builderState.exclude as name}
+                  <span class="term-pill term-pill--exclude">
+                    {name}
+                    <button class="pill-remove" aria-label="Remove {name}" on:click={() => removeGkgExclude(name)}>✕</button>
+                  </span>
+                {/each}
+              </div>
+            {/if}
+            <div class="name-input-row">
+              <input
+                type="text"
+                class="qb-input"
+                placeholder="e.g. FIFA"
+                bind:value={gkgExcludeInput}
+                on:keydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addGkgExclude() } }}
+              />
+              <button class="name-add-btn" on:click={addGkgExclude}>Add</button>
+            </div>
+          </div>
+
           <!-- Region / ADM1 codes (optional) -->
           <div class="qb-section">
             <h3 class="qb-section-title">Region codes <span class="optional">(optional)</span></h3>
@@ -1772,24 +1521,11 @@
             <div class="preview-label">📋 What this rule will collect:</div>
             <ul class="preview-list">
               <li>
-                Articles that mention any project scope country via GDELT location codes
+                Articles that mention any project country
               </li>
-              {#if builderState.required_countries.length > 0}
-                <li>
-                  Required countries:
-                  {#each builderState.required_countries as name, i}
-                    <strong>{name}</strong>{i < builderState.required_countries.length - 1 ? (builderState.required_countries_mode === 'any' ? ' OR ' : ' AND ') : ''}
-                  {/each}
-                </li>
-              {/if}
-              {#if builderState.also_countries.length > 0}
-                <li>
-                  Also mentioning:
-                  {#each builderState.also_countries as name, i}
-                    <strong>{name}</strong>{i < builderState.also_countries.length - 1 ? (builderState.also_countries_mode === 'any' ? ' OR ' : ' AND ') : ''}
-                  {/each}
-                </li>
-              {/if}
+              {#each rowLines(countryState.doc, countryNames) as line}
+                <li>{line}</li>
+              {/each}
               {#if builderState.themes.length > 0}
                 <li>
                   Tagged with:
@@ -1805,6 +1541,9 @@
               {/if}
               {#if builderState.organizations.length > 0}
                 <li>Mentions org: {builderState.organizations.join(' OR ')}</li>
+              {/if}
+              {#if builderState.exclude.length > 0}
+                <li>Does not mention: {builderState.exclude.join(', ')}</li>
               {/if}
               {#if builderState.adm1_codes.length > 0}
                 <li>In region: {builderState.adm1_codes.join(' OR ')}</li>
@@ -1833,6 +1572,11 @@
             </p>
             <BlueskyAccount />
           {/if}
+
+          <p class="qb-section-hint">
+            Project countries are not applied on this tab: {activeTab === 'telegram' ? 'the channels and keywords' : 'the search and accounts'} decide what is collected.
+            Name a country in the {activeTab === 'telegram' ? 'keywords' : 'search'} if you need it.
+          </p>
 
           <div class="qb-section">
             <h3 class="qb-section-title">1. {activeTab === 'telegram' ? 'Keywords' : 'Search'} <span class="optional">{activeTab === 'telegram' ? 'optional' : `${SOCIAL_NAMES[activeTab]} search syntax`}</span></h3>
@@ -1953,6 +1697,7 @@
                 <h3 class="qb-section-title">{headlineStepOffset + 1}. Query — broad reach</h3>
                 <p class="qb-section-hint">
                   Geography, country names, or a key subject to search for. Keep these broad; terms are combined with OR.
+                  Project countries are not applied in simple mode, so name a country here if you need it.
                 </p>
                 {#if headlineSimpleState.query_terms.length > 0}
                   <div class="term-pills" style="margin-bottom:0.4rem">
@@ -2057,55 +1802,8 @@
 
               {#if headlineEditorStep === 0}
                 <div class="qb-section">
-                  <h3 class="qb-section-title">{headlineStepOffset + 1}. What other geography may be involved?</h3>
-                  <p class="qb-section-hint">
-                    The project's countries of interest are already part of this rule. Add only extra geography that may also appear in the story.
-                  </p>
-                  <div class="rss-project-countries">
-                    <div class="rss-subtitle">Project countries</div>
-                    {#if rssProjectCountryNames.length > 0}
-                      <div class="term-pills" style="margin-bottom:0.5rem">
-                        {#each rssProjectCountryNames as name}
-                          <span class="term-pill term-pill--country term-pill--locked">{name}</span>
-                        {/each}
-                      </div>
-                    {:else}
-                      <div class="qb-section-hint">No project countries selected yet.</div>
-                    {/if}
-                  </div>
-                  <div class="rss-subtitle">Additional geography</div>
-                  {#if headlineState.countries.length > 0}
-                    <div class="term-pills" style="margin-bottom:0.5rem">
-                      {#each headlineState.countries as code}
-                        <span class="term-pill term-pill--country">
-                          {rssCountriesByCode[code] || code}
-                          <button class="pill-remove" aria-label="Remove {rssCountriesByCode[code] || code}" on:click={() => removeHeadlineCountry(code)}>✕</button>
-                        </span>
-                      {/each}
-                    </div>
-                  {/if}
-                  <div class="actor-req-row">
-                    <select class="actor-req-add" aria-label="Add geography" on:change={addHeadlineCountry}>
-                      <option value="">+ Add geography…</option>
-                      {#each rssCountryOptions as country}
-                        <option value={country.code}>{country.name}</option>
-                      {/each}
-                    </select>
-                  </div>
-                  <div class="req-mode-row">
-                    <span class="req-mode-label">Require</span>
-                    {#each [
-                      { value: 'all', label: 'All extras', tip: 'All additional geographies must be part of the story' },
-                      { value: 'any', label: 'Any extra', tip: 'Any one of the additional geographies can match' },
-                    ] as option}
-                      <button
-                        class="req-mode-btn"
-                        class:active={headlineState.countries_mode === option.value}
-                        title={option.tip}
-                        on:click={() => setHeadlineCountriesMode(option.value)}
-                      >{option.label}</button>
-                    {/each}
-                  </div>
+                  <h3 class="qb-section-title">{headlineStepOffset + 1}. Which countries are involved?</h3>
+                  <CountryRows rows={countryState[headlineLane]} countries={ontology.countries || []} {projectCountries} onChange={rows => setRows(headlineLane, rows)} />
                 </div>
               {:else if headlineEditorStep === 1}
                 <div class="qb-section">
@@ -2252,7 +1950,7 @@
                         <li>{line}</li>
                       {/each}
                       {#if activeTab === 'rss'}
-                        <li>Google-side prefilter: <code>when:1d</code></li>
+                        <li>Each search covers the days since the last run</li>
                         <li>Canary applies exact publication-time filtering after fetch</li>
                       {:else}
                         <li>Media Cloud collection languages are searched automatically</li>
@@ -2769,30 +2467,6 @@
     align-items: center;
   }
 
-  .actor-req-chip {
-    align-items: center;
-    background: var(--accent-soft);
-    border: 1px solid var(--accent-light);
-    border-radius: 14px;
-    color: var(--accent-strong);
-    display: inline-flex;
-    font-size: 0.78rem;
-    font-weight: 500;
-    gap: 0.3rem;
-    padding: 0.2rem 0.4rem 0.2rem 0.7rem;
-  }
-
-  .chip-remove {
-    background: none;
-    border: none;
-    color: var(--accent);
-    cursor: pointer;
-    font-size: 1rem;
-    line-height: 1;
-    padding: 0;
-  }
-  .chip-remove:hover { color: var(--accent-strong); }
-
   .actor-req-add {
     background: var(--bg-card);
     border: 1px dashed var(--border);
@@ -2904,11 +2578,6 @@
     color: #155e75;
   }
   .term-pill--adm1   { background: #d1fae5; border: 1px solid #6ee7b7; color: #065f46; }
-  .term-pill--locked {
-    background: var(--paper-2);
-    border-style: dashed;
-    color: var(--muted);
-  }
 
   .name-input-row {
     display: flex;

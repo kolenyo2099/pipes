@@ -2,7 +2,7 @@
 // offscreen collector and an open app tab never process the same lane twice at once.
 import { getProject, listProjects, patchProject, itemUpserter, createLog, finishLog, now } from './store.js'
 import { getSetting, setSetting, get, putMany } from './db.js'
-import { compileQueries, rssWindows, rssUrl, simpleFilterPasses } from './rss.js'
+import { compileQueries, mentionedCountries, rssWindows, rssUrl, simpleFilterPasses } from './rss.js'
 import { fetchForProject, configuredToken } from './mediacloud.js'
 import { xQuery, xSearchUrl, xItems, xWindowSearch } from './x.js'
 import { BLUESKY_ACCOUNT, blueskySearch, blueskyListFeed, blueskySearches, blueskyItems, blueskyLabel, blueskyRate } from './bluesky.js'
@@ -417,6 +417,8 @@ async function collectSocial(lane, project, log, signal) {
     const done = result.done || result.items.some(item => item.datetime_utc < hole.from)
     cursors[search.key] = fillHole(cursors[search.key], fresh, { next: result.next, done })
     const kept = keep ? fresh.filter(item => keep(rule, item)) : fresh
+    // A post carries the project countries it names, so the inbox country filter means "mentions" on every lane.
+    for (const item of kept) item.countries_focus = mentionedCountries(project.countries_focus, `${item.title_or_summary} ${item.snippet_or_context || ''}`)
     await enrichItems(kept, signal)
     log.fetch_count += kept.length
     log.new_count += (await upsert(kept)).length

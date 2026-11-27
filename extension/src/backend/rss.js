@@ -1,6 +1,6 @@
 // Port of desktop fetchers/rss.rs. Differences: searches use explicit after:/before: windows instead of
 // when:1d, so a collector that was off for days catches up; the 48-hour freshness cut is replaced by that window.
-import { countryName, hash } from './ontology.js'
+import { countryName, countryRows, rowsPass, hash } from './ontology.js'
 import { decodeEntities, inWindow } from './gdelt.js'
 
 const MAX_QUERIES = 5
@@ -33,8 +33,10 @@ export function simpleFilterPasses(logic, title, snippet = '', normalized = {}) 
   return !terms.length || terms.some(term => mentions(text, term) || entities.some(entity => mentions(entity, term) || mentions(term, entity)))
 }
 
-const projectCodes = project => project.countries_focus.map(c => String(c).toUpperCase())
-const extraCodes = (project, logic) => strings(logic, 'countries').map(c => c.toUpperCase()).filter(c => !projectCodes(project).includes(c))
+const projectCodes = project => (project.countries_focus || []).map(c => String(c).toUpperCase())
+// Every country a rule names to be found: the project's, plus its own "all of" and "any of" rows.
+export const ruleCodes = (project, logic) => { const rows = countryRows('rss', logic); return [...new Set([...projectCodes(project), ...rows.all, ...rows.any, ...rows.any2])] }
+const GUIDED_KEYS = ['action_core', 'action_alt', 'people', 'organizations', 'exclude', 'countries', 'countries_all', 'countries_any', 'countries_none']
 
 // Returns [{ label, query, locale }] for one rule; each entry is one Google News search per window.
 export function compileQueries(project, rule) {
@@ -47,15 +49,19 @@ export function compileQueries(project, rule) {
     return dedupe((locales.length ? locales : ['US:en']).map(locale => ({ label: locale, query, locale })))
   }
   const labels = ['Strict', 'Balanced', 'Recall']
-  const plan = strings(logic, 'query_plan').slice(0, MAX_QUERIES)
+  // A saved plan is only used for a rule written by hand. Guided rules are compiled here on every run, so their
+  // searches follow the project's countries when those change.
+  const plan = GUIDED_KEYS.some(key => strings(logic, key).length) ? [] : strings(logic, 'query_plan').slice(0, MAX_QUERIES)
   if (plan.length) return dedupe(plan.map((q, i) => ({ label: labels[i] || `Variant ${i + 1}`, query: clamp(stripWhen(q)), locale: 'US:en' })))
 
   const names = codes => codes.map(countryName)
-  const extras = names(extraCodes(project, logic))
-  const country = join([orGroup(names(projectCodes(project))), logic.countries_mode === 'any' ? orGroup(extras) : extras.map(quote).join(' ')])
+  const rows = countryRows('rss', logic), scope = projectCodes(project)
+  // A required project country already keeps the search inside the project's scope.
+  const country = join([rows.all.some(c => scope.includes(c)) ? '' : orGroup(names(scope)), names(rows.all).map(quote).join(' '),
+    orGroup(names(rows.any)), orGroup(names(rows.any2))])
   const actors = orGroup([...strings(logic, 'people'), ...strings(logic, 'organizations')].slice(0, 4))
   const core = strings(logic, 'action_core'), alt = strings(logic, 'action_alt')
-  const exclude = strings(logic, 'exclude').slice(0, 5).map(x => `-${quote(x)}`).join(' ')
+  const exclude = [...strings(logic, 'exclude').slice(0, 5), ...names(rows.none)].map(x => `-${quote(x)}`).join(' ')
   return dedupe([
     ['Strict', [country, actors, orGroup(core.slice(0, 4)), exclude]],
     ['Balanced', [country, orGroup([...core.slice(0, 2), ...alt.slice(0, 4)]), actors, exclude]],
@@ -83,7 +89,7 @@ export function rssUrl(query, locale, start, end) {
 
 // ── Parsing (DOMParser doesn't exist in Web Workers; RSS items are flat, so tags are read as text) ──
 const stripHtml = html => decodeEntities(String(html).replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim()
-const compare = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+const compare = s => String(s).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() // accents folded: México is Mexico
 
 export function parseFeed(xml) {
   if (!/<rss[\s>]/.test(xml)) throw new Error('Invalid RSS document')
@@ -122,14 +128,23 @@ const ALIASES = {
   IQ: ['Iraqi', 'Iraqis'], SY: ['Syrian', 'Syrians'], LB: ['Lebanese'], JO: ['Jordanian', 'Jordanians'], YE: ['Yemeni', 'Yemenis'],
   EG: ['Egyptian', 'Egyptians'], LY: ['Libyan', 'Libyans'], TN: ['Tunisian', 'Tunisians'], MA: ['Moroccan', 'Moroccans'], DZ: ['Algerian', 'Algerians'],
   SD: ['Sudanese'], NG: ['Nigerian', 'Nigerians'], ET: ['Ethiopian', 'Ethiopians'], KE: ['Kenyan', 'Kenyans'], ZA: ['South African', 'South Africans'],
-  GH: ['Ghanaian', 'Ghanaians'], TZ: ['Tanzanian', 'Tanzanians'], UG: ['Ugandan', 'Ugandans'], CD: ['Congolese'], ML: ['Malian', 'Malians'],
+  GH: ['Ghanaian', 'Ghanaians'], GA: ['Gabonese'], TZ: ['Tanzanian', 'Tanzanians'], UG: ['Ugandan', 'Ugandans'], CD: ['Congolese'], ML: ['Malian', 'Malians'],
   BF: ['Burkinabe'], NE: ['Nigerien'], SO: ['Somali', 'Somalis'], CN: ['Chinese', 'Beijing'], IN: ['Indian', 'Indians'], PK: ['Pakistani', 'Pakistanis'],
   AF: ['Afghan', 'Afghans'], BD: ['Bangladeshi', 'Bangladeshis'], JP: ['Japanese'], KR: ['South Korean', 'South Koreans'],
   KP: ['North Korean', 'North Koreans'], ID: ['Indonesian', 'Indonesians'], TH: ['Thai'], VN: ['Vietnamese'], PH: ['Filipino', 'Filipinos'],
   MM: ['Myanmar', 'Burmese'], AU: ['Australian', 'Australians'], NZ: ['New Zealander', 'New Zealanders'],
 }
 const phraseIn = (haystack, needle) => { const n = compare(needle); return !!n && ` ${haystack} `.includes(` ${n} `) }
-const countryIn = (code, haystack) => [countryName(code), ...(ALIASES[code] || [])].some(alias => phraseIn(haystack, alias))
+// Acronyms must be written in capitals: "tell us" is not the United States.
+const ACRONYM = /^[A-Z.]{2,}$/
+const countryIn = (code, normalized, raw) => [countryName(code), ...(ALIASES[code] || [])].some(alias => ACRONYM.test(alias)
+  ? new RegExp(`(?<![\\p{L}\\p{N}])${alias.replaceAll('.', '\\.')}(?![\\p{L}\\p{N}])`, 'u').test(raw) : phraseIn(normalized, alias))
+// The countries among `codes` that a text names, in English, ignoring accents.
+// ponytail: English names and demonyms only; add per-language aliases if non-English posts need the inbox country filter.
+export function mentionedCountries(codes, text) {
+  const raw = String(text || ''), normalized = compare(raw)
+  return [...new Set((codes || []).map(c => String(c).toUpperCase()))].filter(code => countryIn(code, normalized, raw))
+}
 // Google appends the outlet to every title and description; drop it, since "Mexico News Daily" is not a story about Mexico.
 const matchText = item => { const text = [item.title, item.descriptionText, item.cluster.join(' ')].join(' '); return item.sourceName ? text.replaceAll(item.sourceName, ' ') : text }
 const found = (terms, text) => terms.filter(t => mentions(text, t))
@@ -142,17 +157,16 @@ export function matchItem(project, rule, item, { deferSimpleFilter = false } = {
     if (!deferSimpleFilter && !simpleFilterPasses(logic, item.title, item.descriptionText)) return null
     return { score: 1, core: [], alt: [], people: [], organizations: [], countries: [] }
   }
-  const lower = matchText(item), normalized = compare(lower)
+  const lower = matchText(item)
   if (found(strings(logic, 'exclude'), lower).length) return null
   const coreTerms = strings(logic, 'action_core'), altTerms = strings(logic, 'action_alt')
   const core = found(coreTerms, lower), alt = found(altTerms, lower)
   if ((coreTerms.length || altTerms.length) && !core.length && !alt.length) return null
-  const base = projectCodes(project), extra = extraCodes(project, logic)
-  if (base.length && !base.some(c => countryIn(c, normalized))) return null
-  const extraFound = extra.filter(c => countryIn(c, normalized))
-  if (extra.length && (logic.countries_mode === 'any' ? !extraFound.length : extraFound.length !== extra.length)) return null
+  const base = projectCodes(project), named = mentionedCountries([...ruleCodes(project, logic), ...countryRows('rss', logic).none], lower)
+  const has = code => named.includes(code)
+  if ((base.length && !base.some(has)) || !rowsPass(has, countryRows('rss', logic))) return null
   const people = found(strings(logic, 'people'), lower), organizations = found(strings(logic, 'organizations'), lower)
-  const countries = [...base, ...extra].filter(c => countryIn(c, normalized)).map(countryName)
+  const countries = ruleCodes(project, logic).filter(has).map(countryName)
   const score = Math.max(0, ...core.map(t => mentions(item.title, t) ? 4 : 3))
     + (alt.length ? 2 : 0) + (people.length ? 2 : 0) + (organizations.length ? 2 : 0) + (countries.length ? 1 : 0)
   return score > 0 ? { score, core, alt, people, organizations, countries } : null
@@ -165,7 +179,7 @@ function snippet(item) {
 }
 
 export function rssItems(xml, project, rule, query, start, end, options = {}) {
-  const codes = [...new Set([...projectCodes(project), ...extraCodes(project, rule.logic)])]
+  const codes = ruleCodes(project, rule.logic)
   return parseFeed(xml).flatMap(item => {
     if (!inWindow(item.publishedAt, start, end)) return []
     const match = matchItem(project, rule, item, options)
@@ -173,7 +187,7 @@ export function rssItems(xml, project, rule, query, start, end, options = {}) {
     return [{
       item_id: hash([project.project_id, 'rss', item.guid || item.link]),
       project_id: project.project_id, source_type: 'rss', gdelt_primary_id: item.guid || null,
-      datetime_utc: item.publishedAt, countries_focus: codes, query_bucket: rule.bucket_name,
+      datetime_utc: item.publishedAt, countries_focus: mentionedCountries(codes, matchText(item)), query_bucket: rule.bucket_name,
       title_or_summary: item.title, url: item.link, snippet_or_context: snippet(item),
       normalized: {
         lane: 'rss', source_name: item.sourceName, source_url: item.sourceUrl, published_at_rfc2822: item.pubDateRaw,

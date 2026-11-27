@@ -1,5 +1,6 @@
 // Port of desktop mediacloud.rs.
-import { countryName, hash } from './ontology.js'
+import { countryName, countryRows, hash } from './ontology.js'
+import { mentionedCountries, ruleCodes } from './rss.js'
 import { getSetting } from './db.js'
 
 const API = 'https://search.mediacloud.org/api'
@@ -47,13 +48,14 @@ export function compileQuery(project, rule) {
   const logic = rule.logic || {}
   const simple = strings(logic, 'query_terms').length ? strings(logic, 'query_terms') : strings(logic, 'focus_terms')
   if (simple.length) return orGroup(simple) || '*'
-  const extras = strings(logic, 'countries').map(countryName)
+  const rows = countryRows('mediacloud', logic), names = codes => codes.map(countryName)
+  const scope = project.countries_focus.map(c => String(c).toUpperCase())
   const clauses = [
-    orGroup(project.countries_focus.map(countryName)),
-    ...(extras.length ? (logic.countries_mode === 'any' ? [orGroup(extras)] : extras.map(quote)) : []),
+    rows.all.some(c => scope.includes(c)) ? null : orGroup(names(scope)), // a required project country already keeps the search in scope
+    ...names(rows.all).map(quote), orGroup(names(rows.any)), orGroup(names(rows.any2)),
     orGroup([...strings(logic, 'action_core'), ...strings(logic, 'action_alt')]),
     orGroup([...strings(logic, 'people'), ...strings(logic, 'organizations')]),
-    ...strings(logic, 'exclude').map(x => `NOT ${quote(x)}`),
+    ...[...strings(logic, 'exclude'), ...names(rows.none)].map(x => `NOT ${quote(x)}`),
   ].filter(Boolean)
   return clauses.length ? clauses.join(' AND ') : '*'
 }
@@ -70,7 +72,7 @@ function normalizeStory(project, rule, collections, query, story) {
   const indexed = Date.parse(String(story.indexed_date || '').replace(' ', 'T'))
   const published = story.publish_date ? Date.parse(`${story.publish_date.slice(0, 10)}T00:00:00Z`) : NaN
   const datetime = Number.isFinite(indexed) ? new Date(indexed).toISOString() : Number.isFinite(published) ? new Date(published).toISOString() : null
-  const countries = [...new Set([...project.countries_focus, ...strings(rule.logic, 'countries')])]
+  const countries = mentionedCountries(ruleCodes(project, rule.logic), story.title) // Media Cloud returns titles only
   return {
     item_id: hash([project.project_id, 'mediacloud', story.id]), project_id: project.project_id, source_type: 'mediacloud',
     gdelt_primary_id: story.id, datetime_utc: datetime, countries_focus: countries, query_bucket: rule.bucket_name,

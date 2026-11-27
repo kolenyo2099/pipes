@@ -202,3 +202,55 @@ describe('QueryBuilder Media Cloud flow', () => {
     expect(originalRule.logic.mediacloud_collections).toEqual([collectionA])
   })
 })
+
+describe('QueryBuilder country rows', () => {
+  let component
+  const countries = [{ code: 'US', name: 'United States' }, { code: 'GA', name: 'Gabon' }, { code: 'MX', name: 'Mexico' }, { code: 'FR', name: 'France' }]
+  const choose = async (label, code) => {
+    const select = document.querySelector(`select[aria-label="Add a country to ${label}"]`)
+    select.value = code
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await tick()
+  }
+
+  beforeEach(() => {
+    document.body.innerHTML = '<div id="target"></div>'
+    vi.stubGlobal('fetch', vi.fn(async () => json([])))
+  })
+  afterEach(async () => {
+    if (component) await unmount(component)
+    component = undefined
+    vi.unstubAllGlobals()
+  })
+
+  it('saves all-of, any-of and none-of rows as ISO codes, project countries included', async () => {
+    const onSave = vi.fn()
+    component = mount(QueryBuilder, { target: document.getElementById('target'), props: { ontology: { ...ontology, countries }, projectCountries: ['US', 'GA', 'MX'], onSave } })
+    await setInput('#qb-name', 'US and Gabon')
+    await choose('All of', 'GA')
+    await choose('None of', 'FR')
+    expect(document.querySelector('select[aria-label="Add a country to Any of"]').textContent).not.toContain('Gabon')
+    button('Add Rule').click()
+    const saved = onSave.mock.calls[0][0]
+    expect(saved.lane).toBe('events')
+    expect(saved.logic).toMatchObject({ countries_all: ['US', 'GA'], countries_any: [], countries_none: ['FR'], country_role: 'actor' })
+    expect(saved.logic).not.toHaveProperty('required_actor_countries')
+  })
+
+  it('converts an older rule, copies its countries to a new tab and drops the saved search plan', async () => {
+    const onSave = vi.fn()
+    const older = { bucket_name: 'Pairs', lane: 'rss', enabled: true,
+      logic: { countries: ['GA', 'MX'], countries_mode: 'any', action_core: ['deport'], query_plan: ['"United States" (Gabon OR Mexico) deport when:1d'] } }
+    component = mount(QueryBuilder, { target: document.getElementById('target'), props: { rule: older, ontology: { ...ontology, countries }, projectCountries: ['US'], onSave } })
+    await tick()
+    expect(document.querySelector('.country-rows').textContent.replace(/\s+/g, '')).toContain('AnyofGabon×Mexico×')
+    await choose('None of', 'FR')
+    button('GKG').click()
+    await tick()
+    expect(document.querySelector('.country-rows').textContent.replace(/\s+/g, '')).toContain('AnyofGabon×Mexico×+Addcountry…UnitedStatesNoneofFrance×')
+    button('Save Changes').click()
+    const saved = onSave.mock.calls[0][0]
+    expect(saved.logic).toMatchObject({ countries_all: [], countries_any: ['GA', 'MX'], countries_none: ['FR'], action_core: ['deport'] })
+    for (const key of ['countries', 'countries_mode', 'query_plan']) expect(saved.logic).not.toHaveProperty(key)
+  })
+})

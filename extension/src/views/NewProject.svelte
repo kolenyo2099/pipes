@@ -300,8 +300,8 @@
   <section class="step">
     <h2 class="step-title">2. Countries of interest</h2>
     <p class="step-hint">
-      Used to filter GDELT events to relevant actors and locations.
-      Select all countries you want to monitor.
+      The project's scope: GDELT, Google News and Media Cloud rules only collect items that involve at least one of
+      these countries. Each rule can then narrow it (all of / any of / none of). Simple-mode and social rules are not limited by it.
     </p>
     {#if selectedCountries.length > 0}
       <div class="selected-countries">

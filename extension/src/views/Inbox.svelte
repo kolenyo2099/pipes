@@ -496,8 +496,8 @@
       </span>
       {#if $stats.multilingual_pct < 5}
         <span class="coverage-nudge">
-          · Low non-English results — consider switching required actors to
-          <strong>Any field</strong> in your rule settings for broader coverage.
+          · Low non-English results — consider setting "A country counts as" to
+          <strong>Either</strong> in your rule settings for broader coverage.
         </span>
       {/if}
     </div>

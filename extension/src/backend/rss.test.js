@@ -69,3 +69,39 @@ describe('Google News RSS', () => {
     expect(rssWindows('2026-09-01T12:00:00.000Z', '2026-09-20T00:00:00.000Z').map(w => w.start.slice(0, 10))).toEqual(['2026-09-01', '2026-09-08', '2026-09-15'])
   })
 })
+
+describe('rule countries: all of / any of / none of', () => {
+  const three = { project_id: 'p', countries_focus: ['US', 'GA', 'MX'] }
+  const rule = logic => ({ bucket_name: 'Pairs', lane: 'rss', enabled: true, logic: { action_core: ['deport'], ...logic } })
+  const kept = (project, logic, title) => rssItems(feed([{ title, link: 'https://news.example/a' }]), project, rule(logic), { label: 'Strict', query: '' }, ...window)
+
+  it('requires a pair of project countries, which the project gate alone cannot', () => {
+    const pair = { countries_all: ['US', 'GA'], countries_any: [], countries_none: [] }
+    expect(compileQueries(three, rule(pair))[0].query).toBe('"United States" Gabon deport')
+    expect(kept(three, pair, 'United States to deport migrants to Gabon')).toHaveLength(1)
+    expect(kept(three, pair, 'Mexico to deport migrants')).toHaveLength(0)
+    expect(kept(three, pair, 'U.S. to deport Gabonese nationals')[0].countries_focus).toEqual(['US', 'GA'])
+  })
+  it('applies any-of and none-of rows in the search and the filter', () => {
+    const logic = { countries_all: ['US'], countries_any: ['GA', 'MX'], countries_none: ['FR'] }
+    expect(compileQueries(three, rule(logic))[0].query).toBe('"United States" (Gabon OR Mexico) deport -France')
+    expect(kept(three, logic, 'United States to deport Mexicans')).toHaveLength(1)
+    expect(kept(three, logic, 'United States to deport 40 people')).toHaveLength(0)
+    expect(kept(three, logic, 'United States and France deport Mexicans')).toHaveLength(0)
+  })
+  it('reads rules saved before the rows existed', () => {
+    const us = { project_id: 'p', countries_focus: ['US'] }
+    expect(compileQueries(us, rule({ countries: ['GA', 'MX'], countries_mode: 'any' }))[0].query).toBe('"United States" (Gabon OR Mexico) deport')
+    expect(compileQueries(us, rule({ countries: ['GA', 'MX'] }))[0].query).toBe('"United States" Gabon Mexico deport')
+  })
+  it('compiles guided rules on every run, so a saved plan cannot outlive a change of project countries', () => {
+    const saved = rule({ query_plan: ['"United States" deport when:1d'] })
+    expect(compileQueries({ project_id: 'p', countries_focus: ['GA'] }, saved)[0].query).toBe('Gabon deport')
+  })
+  it('does not read the word "us" as the United States', () => {
+    const us = { project_id: 'p', countries_focus: ['US'] }
+    expect(kept(us, {}, 'Rwanda tells us it will deport migrants')).toHaveLength(0)
+    expect(kept(us, {}, 'US to deport migrants')).toHaveLength(1)
+    expect(kept(us, {}, 'México and the U.S. deport migrants')[0].normalized.matched_countries).toEqual(['United States'])
+  })
+})

@@ -1,5 +1,5 @@
 // Ports of desktop fetchers/events.rs, fetchers/gkg.rs and normalize.rs. Runs inside the parse worker.
-import { ISO_TO_CAMEO, ISO_TO_FIPS, CAMEO_TO_FIPS, CAMEO_TO_ISO, FIPS_TO_ISO, fipsFor, hash } from './ontology.js'
+import { ISO_TO_CAMEO, ISO_TO_FIPS, CAMEO_TO_ISO, FIPS_TO_ISO, countryRows, hasRows, rowsPass, hash } from './ontology.js'
 
 export const EVENT_COLUMNS = ['GLOBALEVENTID', 'SQLDATE', 'MonthYear', 'Year', 'FractionDate', 'Actor1Code', 'Actor1Name',
   'Actor1CountryCode', 'Actor1KnownGroupCode', 'Actor1EthnicCode', 'Actor1Religion1Code', 'Actor1Religion2Code', 'Actor1Type1Code',
@@ -42,16 +42,17 @@ export function eventRuleMatches(row, rule, actorCodes, geoCodes) {
   const geoMatch = !blank(action) && geoCodes.has(action)
   if (!actorMatch && !geoMatch) return false
 
-  let required = strings(logic, 'required_actor_countries').map(s => s.toUpperCase())
-  if (!required.length && logic.require_us_actor === true) required = ['USA']
-  const mode = logic.required_countries_mode || 'actor'
-  const actors = new Set([a1, a2].filter(s => !blank(s)))
-  const geos = new Set(['ActionGeo_CountryCode', 'Actor1Geo_CountryCode', 'Actor2Geo_CountryCode'].map(up).filter(s => !blank(s)))
-  for (const cameo of required) {
-    const byActor = (mode === 'actor' || mode === 'any') && actors.has(cameo)
-    const fips = CAMEO_TO_FIPS.get(cameo)
-    const byGeo = (mode === 'geo' || mode === 'any') && fips && geos.has(fips)
-    if (!byActor && !byGeo) return false
+  const rows = countryRows('events', logic)
+  if (hasRows(rows)) {
+    // country_role: a country counts as an actor, as a location ("geo"), or as either ("any").
+    // Rules saved before the three rows called it required_countries_mode.
+    const role = logic.country_role || logic.required_countries_mode || 'actor'
+    const found = new Set()
+    if (role !== 'geo') for (const code of [a1, a2]) if (!blank(code)) found.add((CAMEO_TO_ISO.get(code) || code).toUpperCase())
+    if (role !== 'actor') for (const code of ['ActionGeo_CountryCode', 'Actor1Geo_CountryCode', 'Actor2Geo_CountryCode'].map(up)) {
+      if (!blank(code)) found.add((FIPS_TO_ISO.get(code) || code).toUpperCase())
+    }
+    if (!rowsPass(code => found.has(code), rows)) return false
   }
 
   const prefixes = strings(logic, 'event_code_prefix')
@@ -165,19 +166,19 @@ export function inWindow(date, start, end) {
 function mentionsFips(locations, fips) {
   return !!locations && !!fips && locations.split(';').some(e => (e.split('#')[2] || '').trim().toUpperCase() === fips)
 }
-function countriesOk(locations, names, mode) {
-  const codes = names.map(fipsFor)
-  if (codes.some(c => !c)) return false // an unresolvable country means the rule cannot match, as on desktop
-  if (!codes.length) return true
-  return mode === 'any' ? codes.some(c => mentionsFips(locations, c)) : codes.every(c => mentionsFips(locations, c))
-}
+// ISO codes of the countries a V1LOCATIONS field mentions.
+const mentioned = locations => new Set(locations.split(';').map(e => (e.split('#')[2] || '').trim().toUpperCase()).filter(Boolean)
+  .map(fips => (FIPS_TO_ISO.get(fips) || fips).toUpperCase()))
 const namesOk = (field, wanted) => !wanted.length || (!!field && wanted.some(n => field.toLowerCase().includes(n)))
 
 export function gkgRuleMatches(row, rule) {
   const logic = rule.logic || {}
   const get = i => (row[i] || '').trim()
-  if (!countriesOk(get(G.LOCATIONS), strings(logic, 'required_countries'), logic.required_countries_mode || 'all')) return false
-  if (!countriesOk(get(G.LOCATIONS), strings(logic, 'also_countries'), logic.also_countries_mode || 'all')) return false
+  const rows = countryRows('doc', logic)
+  if (hasRows(rows)) {
+    const found = mentioned(get(G.LOCATIONS))
+    if (!rowsPass(code => found.has(code), rows)) return false
+  }
   const themes = strings(logic, 'themes').length ? strings(logic, 'themes') : strings(logic._builder_state, 'themes')
   if (themes.length) {
     const present = new Set([...get(G.THEMES).split(';'), ...get(G.ENHANCED_THEMES).split(';').map(e => e.split(',')[0])].map(t => t.trim()).filter(Boolean))
@@ -186,6 +187,8 @@ export function gkgRuleMatches(row, rule) {
   // Desktop lower-cases rule names on load and compares against the lower-cased field.
   if (!namesOk(get(G.PERSONS), strings(logic, 'persons').map(s => s.toLowerCase()))) return false
   if (!namesOk(get(G.ORGANIZATIONS), strings(logic, 'organizations').map(s => s.toLowerCase()))) return false
+  const exclude = strings(logic, 'exclude').map(s => s.toLowerCase())
+  if (exclude.length && exclude.some(name => `${get(G.PERSONS)};${get(G.ORGANIZATIONS)}`.toLowerCase().includes(name))) return false
   const adm1 = strings(logic, 'adm1_codes').map(s => s.toUpperCase())
   if (adm1.length && !adm1.some(code => get(G.ENHANCED_LOCATIONS).split(';').some(e => (e.split('#')[3] || '').trim().toUpperCase() === code))) return false
   return true

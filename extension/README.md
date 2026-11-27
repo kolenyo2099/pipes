@@ -39,7 +39,8 @@ Checks: `npm run check`, `npm test`.
 - Language detection uses `franc-min` rather than desktop's `whatlang`, so results on short or ambiguous headlines may differ. Entity and sentiment models match desktop, with a 256-token input limit. Fuzzy grouping detects headline language and uses source metadata when detection is inconclusive.
 - No WARC archives (MHTML only, see above).
 - Item IDs use a 64-bit hash instead of a SHA-256 prefix, so desktop and extension data are not interchangeable.
-- GKG items record the countries they mention, so the country filter works on them.
+- Every item records the countries it mentions (project and rule countries found in its text or location data), so the country filter means the same on every source.
+- Rule countries are three rows of ISO codes on every country-aware tab: `countries_all`, `countries_any`, `countries_none`. Project countries stay an "any of" gate applied first. Rules saved with the older per-lane settings are converted when read. Guided Google News searches are compiled on every run instead of being saved with the rule.
 
 ## Your data
 

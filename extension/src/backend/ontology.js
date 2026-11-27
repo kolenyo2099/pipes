@@ -24,6 +24,50 @@ export function fipsFor(value) {
   return match?.fips.toUpperCase() || null
 }
 
+// ── Rule countries ───────────────────────────────────────────────────────────
+// A project's countries are an "any of" gate each lane applies first. A rule then narrows with three rows of ISO
+// codes, the same on every lane: countries_all, countries_any, countries_none. Rules saved before the rows existed
+// (CAMEO codes on Events, names on GKG, extras with a mode on news) are converted when read, never rewritten.
+const list = (logic, key) => Array.isArray(logic?.[key]) ? logic[key].map(v => String(v).trim()).filter(Boolean) : []
+const upper = values => [...new Set(values.map(v => v.toUpperCase()))]
+const NEW_KEYS = ['countries_all', 'countries_any', 'countries_none']
+const converted = new WeakMap() // saved rule logic is never changed in place, so each is converted once
+
+export function countryRows(lane, logic) {
+  if (!logic || typeof logic !== 'object') return { all: [], any: [], any2: [], none: [] }
+  if (!converted.has(logic)) converted.set(logic, readRows(lane, logic))
+  return converted.get(logic)
+}
+
+function readRows(lane, logic) {
+  const rows = { all: [], any: [], any2: [], none: [] }
+  if (NEW_KEYS.some(key => Array.isArray(logic[key]))) {
+    for (const key of Object.keys(rows)) rows[key] = upper(list(logic, `countries_${key}`))
+    return rows
+  }
+  // An "any" list of one country is the same as "all". GKG had two lists; a second "any" list of several
+  // countries has no row of its own, so it is kept as any2: honoured by the collectors, not offered for new rules.
+  const add = (codes, mode) => rows[mode !== 'any' || codes.length < 2 ? 'all' : rows.any.length ? 'any2' : 'any'].push(...codes)
+  if (lane === 'events') {
+    const cameo = list(logic, 'required_actor_countries')
+    add((cameo.length ? cameo : logic.require_us_actor === true ? ['USA'] : []).map(c => CAMEO_TO_ISO.get(c.toUpperCase()) || c))
+  } else if (lane === 'doc' || lane === 'context') {
+    for (const key of ['required_countries', 'also_countries']) {
+      const names = list(logic, key), codes = names.map(name => FIPS_TO_ISO.get(fipsFor(name)))
+      // An unknown country means the rule cannot match, as on desktop: left in "all", it is never found.
+      if (codes.some(code => !code)) rows.all.push(...names)
+      else add(codes, logic[`${key}_mode`])
+    }
+  } else add(list(logic, 'countries'), logic.countries_mode)
+  for (const key of Object.keys(rows)) rows[key] = upper(rows[key])
+  return rows
+}
+
+export const hasRows = rows => rows.all.length + rows.any.length + rows.any2.length + rows.none.length > 0
+// `has(code)` says whether an item involves a country; each lane answers from its own fields.
+export const rowsPass = (has, rows) => rows.all.every(has) && (!rows.any.length || rows.any.some(has))
+  && (!rows.any2.length || rows.any2.some(has)) && !rows.none.some(has)
+
 // Stable 64-bit id (two independent 32-bit FNV-1a lanes). Desktop uses a SHA-256 prefix;
 // ids only need to be stable within this browser, so a synchronous hash is enough.
 export function hash(parts) {

@@ -42,6 +42,18 @@ describe('GDELT events (desktop fetchers/events.rs tests)', () => {
     expect(matches(logic, {})).toBe(false)
     expect(matches(logic, { Actor1CountryCode: 'USA' })).toBe(false)
   })
+  it('applies all-of, any-of and none-of country rows, converting older rules', () => {
+    const rows = (all, any = [], none = [], country_role) => ({ countries_all: all, countries_any: any, countries_none: none, country_role })
+    expect(matches(rows(['MX', 'US']), { Actor2CountryCode: 'USA' })).toBe(true)
+    expect(matches(rows(['MX', 'US']), {})).toBe(false)
+    expect(matches(rows([], ['US', 'GA']), { Actor2CountryCode: 'GAB' })).toBe(true)
+    expect(matches(rows([], ['US', 'GA']), { Actor2CountryCode: 'FRA' })).toBe(false)
+    expect(matches(rows([], [], ['FR']), { Actor2CountryCode: 'FRA' })).toBe(false)
+    expect(matches(rows([], [], ['FR']), { ActionGeo_CountryCode: 'FR' })).toBe(true) // role "actor": a location does not count
+    expect(matches(rows([], [], ['FR'], 'any'), { ActionGeo_CountryCode: 'FR' })).toBe(false)
+    expect(matches({ require_us_actor: true }, {})).toBe(false)
+    expect(matches({ require_us_actor: true }, { Actor2CountryCode: 'USA' })).toBe(true)
+  })
   it('reads the action location from column 54 of the 61-column file', () => {
     // Lite read column 52 (ActionGeo_Type) as the country, so location-only events never matched.
     expect(EVENT_COLUMNS.indexOf('ActionGeo_CountryCode')).toBe(53)
@@ -72,6 +84,17 @@ describe('GDELT GKG', () => {
     expect(run({ required_countries: ['Canada'] })).toHaveLength(0)
     expect(run({ required_countries: ['Atlantis'] })).toHaveLength(0)
     expect(run({}, { 9: '1#Canada#CA' })).toHaveLength(0) // the project focus country must be mentioned
+  })
+  it('applies country rows and excluded names, and keeps both older "any" lists', () => {
+    expect(run({ countries_all: ['US'], countries_any: [], countries_none: [] })).toHaveLength(1)
+    expect(run({ countries_all: [], countries_any: ['CA', 'US'], countries_none: [] })).toHaveLength(1)
+    expect(run({ countries_all: [], countries_any: ['CA', 'FR'], countries_none: [] })).toHaveLength(0)
+    expect(run({ countries_all: [], countries_any: [], countries_none: ['US'] })).toHaveLength(0)
+    expect(run({ exclude: ['garcia'] })).toHaveLength(0)
+    expect(run({ exclude: ['lopez'] })).toHaveLength(1)
+    const both = { required_countries: ['Mexico', 'Canada'], required_countries_mode: 'any', also_countries: ['France', 'Germany'], also_countries_mode: 'any' }
+    expect(run(both)).toHaveLength(0)
+    expect(run({ ...both, also_countries: ['France', 'United States'] })).toHaveLength(1)
   })
   it('normalizes tone, counts, people and the page title', () => {
     const [item] = run({})

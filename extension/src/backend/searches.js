@@ -8,11 +8,14 @@ const LANES = ['events', 'doc', 'rss', 'mediacloud', 'x', 'bluesky', 'telegram']
 const SHARED_POLLING = ['overlap_minutes', ...LANES.flatMap(l => [`${l}_enabled`, `${l}_interval_minutes`])]
 
 const clone = v => JSON.parse(JSON.stringify(v ?? null))
+// Version 2: rules may carry country rows (countries_all / _any / _none). A build from before the rows would ignore
+// them and collect more than the rule asks, so a setup that uses them is marked 2 and such a build refuses it.
+const usesCountryRows = watchlists => (watchlists || []).some(rule => ['countries_all', 'countries_any', 'countries_none'].some(key => Array.isArray(rule.logic?.[key])))
 
 export function toDefinition(project) {
   const polling = project.polling_config || {}
   return {
-    version: 1,
+    version: usesCountryRows(project.watchlists) ? 2 : 1,
     countries_focus: clone(project.countries_focus) || [],
     watchlists: clone(project.watchlists) || [],
     polling_config: Object.fromEntries(SHARED_POLLING.filter(k => polling[k] !== undefined).map(k => [k, polling[k]])),
@@ -22,7 +25,7 @@ export function toDefinition(project) {
 
 // Fields for store.createProject / updateProject; cursors start fresh because createProject creates them.
 export function fromDefinition(definition, name) {
-  if (definition?.version !== 1) throw new Error('This shared search was made by a newer version of the extension')
+  if (![1, 2].includes(definition?.version)) throw new Error('This shared search was made by a newer version of the extension')
   const { version, ...setup } = clone(definition)
   return { name, ...setup }
 }

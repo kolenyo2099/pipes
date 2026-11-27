@@ -270,11 +270,6 @@
         <span class="bucket-chip">{bucket}</span>
       {/each}
     </span>
-    {#if item.source_type === 'gkg' && item.normalized?.also_countries?.length > 0}
-      <span class="also-countries-hint">
-        + also mentions {item.normalized.also_countries.join(' & ')}
-      </span>
-    {/if}
   </div>
 
   <!-- Title -->
@@ -601,13 +596,6 @@
     font-size: 0.7rem;
     padding: 0.1rem 0.4rem;
   }
-  .also-countries-hint {
-    color: #6b7280;
-    font-size: 0.68rem;
-    font-style: italic;
-    align-self: center;
-  }
-
   .card-title {
     font-size: 0.9rem;
     font-weight: 500;

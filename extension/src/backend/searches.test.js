@@ -25,6 +25,12 @@ describe('shared search definitions', () => {
   })
 
   it('refuses unknown versions', () => {
-    expect(() => fromDefinition({ version: 2 }, 'x')).toThrow()
+    expect(() => fromDefinition({ version: 3 }, 'x')).toThrow()
+    expect(fromDefinition({ version: 2, watchlists: [] }, 'x').name).toBe('x')
+  })
+  it('marks a setup that uses country rows as version 2, so older builds refuse it instead of ignoring the rows', () => {
+    const rule = logic => ({ bucket_name: 'r', lane: 'events', enabled: true, logic })
+    expect(toDefinition({ watchlists: [rule({ required_actor_countries: ['USA'] })] }).version).toBe(1)
+    expect(toDefinition({ watchlists: [rule({ countries_all: ['US'], countries_any: [], countries_none: [] })] }).version).toBe(2)
   })
 })

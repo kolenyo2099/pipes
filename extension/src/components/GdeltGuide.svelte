@@ -369,7 +369,7 @@
                 <li>Stories that don't fit a neat actor-action structure</li>
                 <li>Broad, editorial-style monitoring by topic rather than event type</li>
                 <li>Volume tracking across all articles touching a theme</li>
-                <li>Cross-country patterns using the <em>Also mentions</em> filter</li>
+                <li>Cross-country patterns using a rule's <em>Countries</em> rows (all of / any of / none of)</li>
               </ul>
             </div>
           </div>
@@ -421,8 +421,8 @@
                 <h4>Add GKG themes (GKG lane)</h4>
                 <p>Pick theme tags that match your topic. GKG themes are uppercase codes —
                 for example <code>IMMIGRATION</code>, <code>HUMAN_RIGHTS</code>,
-                <code>REFUGEES</code>. You can also require additional countries to appear
-                in the article's location data via the <em>Also mentions</em> field.</p>
+                <code>REFUGEES</code>. You can also require or exclude countries in the
+                article's location data with the rule's <em>Countries</em> rows.</p>
               </div>
             </div>
             <div class="g-step">
