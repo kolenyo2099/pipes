@@ -38,14 +38,21 @@ only process new rows. Then push, and the viewer picks up the new types on its o
 | `mentions` | entity found: `label` (company, person, government agency, money amount…), text, `norm` (grouping key), score, surrounding text |
 | `answers_<set>` | article × question: answer, supporting quote, `evidence_found` (quote really is in the article) |
 
-## Haiku extraction and the explorer
+## Entities, relations and the explorer
 
-An alternative to GLiNER that also finds relations (who did what to whom, with amounts and places).
-Everything lands in `out/haiku/`, so it can be compared with the GLiNER output. Needs `ANTHROPIC_API_KEY`.
+Two extractors write the same files to `out/haiku/` (the folder name predates the local one), so either feeds everything below:
+
+- `local_extract.py`: GLiNER2.5 (multilingual), on the CPU, no API key. This is what the automatic runs use. Relations come
+  from a fixed list (`RELATIONS` at the top of the file: paid, awarded contract to, works for, owns, operates, deported to,
+  detained in, sued) and are kept only when one sentence names both sides; that sentence is the quote. It does not fill in
+  amounts or places; `amounts.py` adds who paid what when a key is set. First run downloads the model (~1.2 GB, once).
+- `extract.py`: Claude Haiku. Open-ended relations with amounts, places and quotes, billed per article. Needs `ANTHROPIC_API_KEY`.
 
 ```bash
-uv run extract.py --batch            # entities + relations for every article, as one Batch API job (half price)
+uv run local_extract.py              # entities + relations for every new article, locally (--limit N to try a few)
+uv run extract.py --batch            # or with Haiku: one Batch API job (half price)
 uv run extract.py --collect          # later, from any session: fetch the finished batch (id kept in out/haiku/batch.json)
+uv run amounts.py                    # optional, needs a key: who paid or received the money amounts no relation explains
 python3 normalize.py                 # merge name variants with rules (ICE = Immigration and Customs Enforcement...)
 uv run llm_merge.py                  # optional: Haiku groups what rules can't see (translations), Sonnet reviews; see llm_review.csv
 python3 normalize.py                 # rebuild canonical.csv with those merges
@@ -68,9 +75,9 @@ A workflow (`.github/workflows/pipeline.yml`) runs `run.py` every 30 minutes, on
 
 **One-time setup**
 
-1. Settings, Secrets and variables, Actions: add `PIPELINE_TEAM_CODE` (the team join code) and `ANTHROPIC_API_KEY`.
+1. Settings, Secrets and variables, Actions: add `PIPELINE_TEAM_CODE` (the team join code). Optionally `ANTHROPIC_API_KEY`: extraction runs without it; with it, each tick also runs `amounts.py` (who paid what) and `llm_merge.py` (merges rules can't see, such as translations).
 2. Settings, Pages, Source: **GitHub Actions**. Make sure Actions are enabled.
-3. Optional, to keep the Haiku work you already did locally instead of re-extracting everything, seed the `data` branch once:
+3. Optional, to keep the extraction you already did locally instead of re-extracting everything, seed the `data` branch once:
 
 ```bash
 python3 build_data.py            # so data/data.js exists
@@ -81,17 +88,17 @@ cd $d && git init -q -b data && git add -A && git commit -qm "pipeline state"
 git push -f <your repo url> data
 ```
 
-Without seeding, the first tick starts from scratch: it submits every saved item as one batch.
+Without seeding, the first tick starts from scratch and extracts every saved item, so it can take a while.
 
-**Another model provider (optional)**: every stage can run on any OpenAI-compatible endpoint instead of Anthropic (OpenAI, OpenRouter, Together, Groq, vLLM, Ollama, LM Studio, ...). Under Settings, Secrets and variables, Actions add the *variables* `OPENAI_BASE_URL` (for example `https://api.openai.com/v1`, the address before `/chat/completions`) and `LLM_MODEL` (the model id there), and the *secret* `OPENAI_API_KEY`; `ANTHROPIC_API_KEY` is then not needed. Optional variable `LLM_REVIEW_MODEL` names a stronger model for the merge review (default: `LLM_MODEL`). The same environment variables work locally (`OPENAI_BASE_URL=http://localhost:1234/v1 LLM_MODEL=qwen3-32b uv run extract.py --auto`, `uv run ask.py questions.txt --backend openai`). The endpoint must support structured output (`response_format` with a JSON schema). There is no batch job on this path: `extract.py` extracts new items right away, four at a time, so they appear after the same tick, at the provider's normal price. A Claude batch still pending when you switch is dropped and its items are extracted again. Removing `OPENAI_BASE_URL` switches back.
+**Another model provider (optional)**: every stage can run on any OpenAI-compatible endpoint instead of Anthropic (OpenAI, OpenRouter, Together, Groq, vLLM, Ollama, LM Studio, ...). Under Settings, Secrets and variables, Actions add the *variables* `OPENAI_BASE_URL` (for example `https://api.openai.com/v1`, the address before `/chat/completions`) and `LLM_MODEL` (the model id there), and the *secret* `OPENAI_API_KEY`, in place of `ANTHROPIC_API_KEY`. Optional variable `LLM_REVIEW_MODEL` names a stronger model for the merge review (default: `LLM_MODEL`). The same environment variables work locally (`OPENAI_BASE_URL=http://localhost:1234/v1 LLM_MODEL=qwen3-32b uv run extract.py --auto`, `uv run ask.py questions.txt --backend openai`). The endpoint must support structured output (`response_format` with a JSON schema). In the automatic runs it serves `amounts.py` and `llm_merge.py` only; extraction stays local. Run by hand, `extract.py` on this path has no batch job: it extracts new items right away, four at a time, at the provider's normal price. Removing `OPENAI_BASE_URL` switches back.
 
-**Page text and starting runs on save (optional)**: the extension sends the text of the page with each save, and the bridge keeps it in a `Texts` tab. `bridge.py pull` copies it into `out/texts` (printing `texts N`), so `extract.py` does not have to fetch those URLs again (many sites block a server fetch, the browser already has the page). To start a run right after a save instead of waiting up to 30 minutes, in the team sheet use **Pipeline → Connect GitHub**: enter `owner/name` and a fine-grained token for that repo with Contents: read and write (what creating a `repository_dispatch` event needs; a token allowed to create such events works too). The bridge sends at most one event per 5 minutes and a failure never blocks a save. The `pipeline_status` tab also carries `explorer_url` (the Pages address) for the extension.
+**Page text and starting runs on save (optional)**: the extension sends the text of the page with each save, and the bridge keeps it in a `Texts` tab. `bridge.py pull` copies it into `out/texts` (printing `texts N`), so extraction does not have to fetch those URLs again (many sites block a server fetch, the browser already has the page). To start a run right after a save instead of waiting up to 30 minutes, in the team sheet use **Pipeline → Connect GitHub**: enter `owner/name` and a fine-grained token for that repo with Contents: read and write (what creating a `repository_dispatch` event needs; a token allowed to create such events works too). The bridge sends at most one event per 5 minutes and a failure never blocks a save. The `pipeline_status` tab also carries `explorer_url` (the Pages address) for the extension.
 
-**What a tick does**: pull saved items from the bridge, then `extract.py --auto` either submits a Haiku batch for new items, reports `pending`, or collects a finished batch. Only when articles were collected does it run `amounts.py`, `llm_merge.py`, `normalize.py`, `build_data.py`, push the results tabs to the sheet, mark the items "Processed At", and deploy the explorer to Pages. Every tick writes a `pipeline_status` tab (when it ran, what happened, counts, errors).
+**What a tick does**: pull saved items from the bridge, then `local_extract.py --auto` extracts entities and relations from the new items with GLiNER2 on the runner. Only when articles were extracted does it run `amounts.py` and `llm_merge.py` (both only with a key), `normalize.py`, `build_data.py`, push the results tabs to the sheet, mark the items "Processed At", and deploy the explorer to Pages. Every tick writes a `pipeline_status` tab (when it ran, what happened, counts, errors).
 
-**State** lives on the orphan `data` branch: one commit, force-pushed after every tick (even a failed one, so a submitted batch id is never lost), holding `out/haiku`, `out/texts` and `data/data.js`. `data/` is gitignored on the main branch because `data.js` is a build artifact.
+**State** lives on the orphan `data` branch: one commit, force-pushed after every tick (even a failed one, so what it already extracted is not redone), holding `out/haiku`, `out/texts` and `data/data.js`. `data/` is gitignored on the main branch because `data.js` is a build artifact.
 
-**Timing and cost**: Batch API jobs take minutes to hours; the tick after they finish collects them, so new items show up in the explorer one or more ticks after they are saved. Batches are half price, and `llm_merge.py` (the expensive step) only runs after new articles arrive, or when forced.
+**Timing and cost**: new items show up in the explorer after the tick that picks them up, often within a few minutes of being saved. GLiNER2 took about 3 seconds per article on a fast laptop; expect a few times that on a GitHub runner (long pieces take longer), and the model is cached between runs (`actions/cache`). Actions minutes are free on public repositories; private ones spend their monthly allowance. With a key, `amounts.py` calls Haiku only for articles with unexplained amounts, and `llm_merge.py` (the expensive step) only runs after new articles arrive, or when forced.
 
 **Caveats**: scheduled workflows can start late (sometimes many minutes at busy hours). In public repos GitHub disables scheduled workflows after 60 days without repository activity; pushes to the `data` branch are pushes, but GitHub's exact definition of activity is not guaranteed, so if the schedule stops, re-enable it in the Actions tab. The Pages explorer is public: it carries entities, relations and article links, never `saved_by` or project names.
 
@@ -125,7 +132,7 @@ the extraction settings.
 
 ## Files
 
-`pipeline.py` GLiNER extraction · `extract.py` Haiku extraction · `normalize.py` + `llm_merge.py` name merging · `build_data.py` explorer data · `ask.py` LLM questions · `push.py` upload · `app.py` + `ui.html` control panel ·
+`pipeline.py` GLiNER extraction (control panel) · `local_extract.py` GLiNER2 entities + relations (automatic runs) · `extract.py` Haiku extraction · `amounts.py` who paid what · `normalize.py` + `llm_merge.py` name merging · `build_data.py` explorer data · `ask.py` LLM questions · `push.py` upload · `app.py` + `ui.html` control panel ·
 `apps_script.gs` sheet receiver · `entities.csv` curated names/types · `test_pipeline.py` self-check (`python3 test_pipeline.py`)
 
 All three scripts also run from the command line; see the docstring at the top of each.

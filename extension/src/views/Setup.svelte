@@ -83,15 +83,15 @@
     <ol>
       <li>Sign in to GitHub and make your own copy of <a href={REPO} target="_blank" rel="noreferrer">the Pipeline repository</a> with <b>Fork</b>. Use one copy per project.</li>
       <li>
-        In your copy: <b>Settings → Secrets and variables → Actions → New repository secret</b>. Add two:
+        In your copy: <b>Settings → Secrets and variables → Actions → New repository secret</b>. Add the first; the second is optional:
         <ul>
           <li><button class="chip" on:click={() => copy('code', 'PIPELINE_TEAM_CODE')}>{copied === 'code' ? 'Copied ✓' : 'PIPELINE_TEAM_CODE'}</button> — the project's join code from step 2.</li>
-          <li><button class="chip" on:click={() => copy('key', 'ANTHROPIC_API_KEY')}>{copied === 'key' ? 'Copied ✓' : 'ANTHROPIC_API_KEY'}</button> — a key from console.anthropic.com. Extraction is billed to that account.</li>
+          <li><button class="chip" on:click={() => copy('key', 'ANTHROPIC_API_KEY')}>{copied === 'key' ? 'Copied ✓' : 'ANTHROPIC_API_KEY'}</button> — optional, a key from console.anthropic.com. Extraction runs on GitHub without it; with it, runs also work out who paid which amounts and merge names written in different languages, billed to that account.</li>
         </ul>
       </li>
       <li><b>Settings → Pages → Source: GitHub Actions</b>.</li>
       <li>Open the <b>Actions</b> tab. On a fork GitHub asks you to enable workflows: confirm, then select <b>pipeline</b> and, if it shows “This workflow is disabled”, press <b>Enable workflow</b>.</li>
-      <li>Press <b>Run workflow</b> once. After it finishes (a first run can take a while, and results arrive one or two runs later), Explore shows the explorer and the time of the last run.</li>
+      <li>Press <b>Run workflow</b> once. After it finishes (a first run can take a while: it processes everything saved so far), Explore shows the explorer and the time of the last run.</li>
     </ol>
     <details>
       <summary>Start a run right after each save</summary>

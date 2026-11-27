@@ -68,7 +68,7 @@ Load `extension/dist` with "Load unpacked" in `chrome://extensions`, open the ex
 
 ## Research pipeline
 
-`research/` is the entity-extraction pipeline and explorer (formerly kolenyo2099/entityview). `.github/workflows/pipeline.yml` runs it every 30 minutes against the team bridge, keeps its state on the orphan `data` branch and deploys the explorer to GitHub Pages. Setup (secrets `PIPELINE_TEAM_CODE`, `ANTHROPIC_API_KEY`; Pages source: GitHub Actions) is in `research/README.md`. Tests: `cd research && python3 test_pipeline.py`.
+`research/` is the entity-extraction pipeline and explorer (formerly kolenyo2099/entityview). `.github/workflows/pipeline.yml` runs it every 30 minutes against the team bridge, keeps its state on the orphan `data` branch and deploys the explorer to GitHub Pages. Extraction runs on the Actions runner with GLiNER2 (no API key). Setup (secret `PIPELINE_TEAM_CODE`, optional `ANTHROPIC_API_KEY`; Pages source: GitHub Actions) is in `research/README.md`. Tests: `cd research && python3 test_pipeline.py`.
 
 ## Smoke test
 

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """One tick of the pipeline (what the GitHub Actions cron runs). `python3 run.py --dry-run` prints the plan.
 
-bridge pull -> extract --auto -> (if articles were collected) amounts, llm_merge, normalize, build_data,
-bridge push + mark-processed -> bridge status. Env: PIPELINE_TEAM_CODE, ANTHROPIC_API_KEY (or OPENAI_BASE_URL + LLM_MODEL, see llm.py), FORCE_MERGE=1.
+bridge pull -> local_extract --auto (GLiNER2, no key) -> (if articles were collected) amounts, llm_merge, normalize, build_data,
+bridge push + mark-processed -> bridge status. Env: PIPELINE_TEAM_CODE; optional ANTHROPIC_API_KEY (or OPENAI_BASE_URL +
+LLM_MODEL, see llm.py) for amounts and llm_merge, which are skipped without one; FORCE_MERGE=1.
 """
 import csv, json, os, subprocess, sys
 from datetime import datetime, timezone
@@ -17,8 +18,9 @@ def explorer_url(repo):
 
 
 DRY = "--dry-run" in sys.argv
+HAS_LLM = bool(os.environ.get("ANTHROPIC_API_KEY", "").strip() or os.environ.get("OPENAI_BASE_URL", "").strip())
 now = lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
-st = dict(started_at=now(), finished_at="", action="", collected=0, submitted=0, articles_total=0, pulled=0, ok=True, error="",
+st = dict(started_at=now(), finished_at="", action="", collected=0, articles_total=0, pulled=0, ok=True, error="",
           explorer_url=explorer_url(os.environ.get("GITHUB_REPOSITORY", "")))
 
 
@@ -46,16 +48,16 @@ def count(text, word):
 
 def tick():
     st["pulled"] = count(stage("uv", "run", "bridge.py", "pull", "--out", "out/source.csv"), "pulled")
-    stage("uv", "run", "extract.py", "--auto", "--source", "out/source.csv")
+    stage("uv", "run", "local_extract.py", "--auto", "--source", "out/source.csv")
     if not DRY:
         last = json.loads(Path("out/haiku/last_auto.json").read_text())
         st["action"], st["collected"] = last["action"], last["count"] if last["action"] == "collected" else 0
-        st["submitted"] = last["count"] if last["action"] == "submitted" else 0
     new = st["collected"] > 0 or DRY
-    if new:
+    if new and HAS_LLM:  # without a key, amounts nobody explains and cross-language merges are simply left out
         stage("uv", "run", "amounts.py")
     if new or os.environ.get("FORCE_MERGE") == "1":
-        stage("uv", "run", "llm_merge.py")
+        if HAS_LLM:
+            stage("uv", "run", "llm_merge.py")
         stage("python3", "normalize.py")
     # Nothing collected yet (first ticks): no articles.csv, nothing to build.
     rebuilt = new or (not Path("data/data.js").exists() and Path("out/haiku/articles.csv").exists())

@@ -17,6 +17,15 @@ text = "a " * 450 + "\n" + "b " * 10
 cs = chunks(text, max_words=200)
 assert [len(c.split()) for c in cs] == [200, 200, 60], [len(c.split()) for c in cs]
 assert chunks("") == []
+from local_extract import relations, sentence_with
+txt = "ICE paid CSI Aviation $5 million. Migrants were flown out.\nCoreCivic runs it."
+assert sentence_with(txt, "csi aviation", "ICE") == "ICE paid CSI Aviation $5 million."
+got = relations({"paid": [{"head": "ICE", "tail": "CSI Aviation"}, {"head": "ICE", "tail": "CSI Aviation"}],
+                 "deported to": [("migrants", "Mexico")],                   # generic side: dropped
+                 "owns": [{"head": {"text": "ICE"}, "tail": {"text": "CoreCivic"}}],  # no sentence names both: dropped
+                 "sued": [("ICE", "ICE")]}, txt)                              # same entity twice: dropped
+assert [(r["actor"], r["action"], r["target"]) for r in got] == [("ICE", "paid", "CSI Aviation")], got
+assert got[0]["quote"] == "ICE paid CSI Aviation $5 million."
 print("ok")
 
 from push import curate
